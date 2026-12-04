@@ -92,7 +92,7 @@ public final class MediaCatalogRepository {
         return filtered.isEmpty ? all : filtered
     }
 
-    public func loadMusicHomeIfNeeded(force: Bool = false) async {
+    public func loadMusicHomeIfNeeded(accessToken: String? = nil, force: Bool = false) async {
         if !force, let last = lastMusicRefresh, Date().timeIntervalSince(last) < cacheTTL, !recommendedTracks.isEmpty {
             return
         }
@@ -102,12 +102,21 @@ public final class MediaCatalogRepository {
 
         seedMusicFeedsFromBuiltIn()
 
-        // Enrich discovery with live authorised Apple iTunes audio tracks when online
-        if let liveTracks = try? await musicClient.searchSongs(query: "ambient electronic synthwave", limit: 10),
-           !liveTracks.isEmpty {
-            let merged = Self.openLicenseTracks + liveTracks
+        // 1. Primary authorised full-length audio feed via Audius Open Music API (zero 30s limit)
+        if let audiusTrending = try? await musicClient.fetchTrendingFullTracks(limit: 18),
+           !audiusTrending.isEmpty {
+            let merged = audiusTrending + Self.openLicenseTracks
+            self.recommendedTracks = Array(audiusTrending.prefix(12))
             self.popularTracks = merged
-            self.recommendedTracks = Array(merged.prefix(10))
+        }
+
+        // 2. Unified YouTube Data API v3 metadata discovery: enrich Music Creators from authorized YouTube music channels
+        if let accessToken, !accessToken.isEmpty {
+            let ytMusicChannels = (await syncRemoteSubscriptionsIfAuthorized(accessToken: accessToken)).filter(\.isMusicCreator)
+            if !ytMusicChannels.isEmpty {
+                let existingIDs = Set(self.musicChannels.map(\.id))
+                self.musicChannels.append(contentsOf: ytMusicChannels.filter { !existingIDs.contains($0.id) })
+            }
         }
         self.lastMusicRefresh = .now
     }
@@ -190,9 +199,16 @@ public final class MediaCatalogRepository {
         }
 
         if filter == .all || filter == .songs {
-            if let remote = try? await musicClient.searchSongs(query: trimmed, limit: 20) {
+            // Primary: Audius full-length tracks (no 30s cutoff)
+            if let audiusResults = try? await musicClient.searchFullTracks(query: trimmed, limit: 25) {
                 let existing = Set(localTracks.map(\.id))
-                localTracks.append(contentsOf: remote.filter { !existing.contains($0.id) })
+                localTracks = audiusResults.filter { !existing.contains($0.id) } + localTracks
+            }
+            // Secondary fallback: Apple iTunes 30s previews only if fewer than 6 full-length matches
+            if localTracks.count < 6,
+               let previewResults = try? await musicClient.searchITunesPreviews(query: trimmed, limit: 12) {
+                let existing = Set(localTracks.map(\.id))
+                localTracks.append(contentsOf: previewResults.filter { !existing.contains($0.id) })
             }
         }
 

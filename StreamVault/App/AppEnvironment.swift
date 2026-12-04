@@ -71,7 +71,7 @@ public final class AppEnvironment {
         case .video:
             await catalog.loadVideoHomeIfNeeded(accessToken: token)
         case .music:
-            await catalog.loadMusicHomeIfNeeded()
+            await catalog.loadMusicHomeIfNeeded(accessToken: token)
         }
     }
 }

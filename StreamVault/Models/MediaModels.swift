@@ -95,6 +95,53 @@ public enum VideoQualityPreference: Codable, Hashable, Sendable {
     }
 }
 
+/// Audio quality preference for Music Mode (adapts to authorised audio provider & network tier).
+public enum AudioQualityPreference: String, Codable, CaseIterable, Identifiable, Sendable {
+    case autoAdaptive
+    case high320
+    case standard160
+    case dataSaver96
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .autoAdaptive: return "Auto (Adaptive)"
+        case .high320: return "High (Up to 320 kbps)"
+        case .standard160: return "Standard (160 kbps)"
+        case .dataSaver96: return "Data Saver (96 kbps)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .autoAdaptive: return "Auto"
+        case .high320: return "High"
+        case .standard160: return "Standard"
+        case .dataSaver96: return "Data Saver"
+        }
+    }
+
+    /// Peak bitrate hint for AVPlayerItem (0 means unconstrained).
+    public var preferredPeakBitRateBps: Double {
+        switch self {
+        case .autoAdaptive: return 0
+        case .high320: return 320_000
+        case .standard160: return 160_000
+        case .dataSaver96: return 96_000
+        }
+    }
+
+    public var forwardBufferDuration: TimeInterval {
+        switch self {
+        case .autoAdaptive: return 15.0
+        case .high320: return 20.0
+        case .standard160: return 15.0
+        case .dataSaver96: return 10.0
+        }
+    }
+}
+
 /// Genuine stream variant discovered from an HLS master playlist or source descriptor.
 public struct VideoStreamVariant: Identifiable, Hashable, Codable, Sendable {
     public let id: String

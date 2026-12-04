@@ -84,6 +84,20 @@ public actor ImageCacheManager {
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
     }
 
+    public func diskCacheSizeBytes() -> Int64 {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: diskDirectory,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        return files.reduce(Int64(0)) { partial, url in
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return partial + Int64(size)
+        }
+    }
+
     private func cacheFileURL(for url: URL) -> URL {
         let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()

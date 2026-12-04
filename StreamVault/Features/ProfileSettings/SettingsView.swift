@@ -11,6 +11,7 @@ public struct SettingsView: View {
     @State private var confirmClearProfileData: Bool = false
     @State private var confirmClearGuestData: Bool = false
     @State private var cacheClearedNotice: Bool = false
+    @State private var cacheSizeText: String = "Calculating…"
 
     public init() {}
 
@@ -71,6 +72,16 @@ public struct SettingsView: View {
                 Toggle("Auto-Play Next Song in Music Queue", isOn: $settings.autoPlayNextInMusic)
                     .tint(palette.accent)
                     .listRowBackground(palette.card)
+
+                Picker("Music Audio Quality", selection: Binding(
+                    get: { settings.audioQualityPreference },
+                    set: { env.playback.musicEngine.setAudioQuality($0) }
+                )) {
+                    ForEach(AudioQualityPreference.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .listRowBackground(palette.card)
             }
 
             // 3. Video Quality (Shared across all 3 profiles)
@@ -147,6 +158,7 @@ public struct SettingsView: View {
                 Button {
                     Task {
                         await ImageCacheManager.shared.clearCache()
+                        cacheSizeText = "0 KB"
                         cacheClearedNotice = true
                     }
                 } label: {
@@ -154,16 +166,14 @@ public struct SettingsView: View {
                         Label("Clear Image Cache", systemImage: "photo.stack")
                             .foregroundStyle(palette.textPrimary)
                         Spacer()
-                        if cacheClearedNotice {
-                            Text("Cleared")
-                                .font(.caption)
-                                .foregroundStyle(palette.success)
-                        }
+                        Text(cacheClearedNotice ? "Cleared" : cacheSizeText)
+                            .font(.caption)
+                            .foregroundStyle(cacheClearedNotice ? palette.success : palette.textSecondary)
                     }
                 }
                 .listRowBackground(palette.card)
             } header: {
-                Text("Privacy & Secure Storage")
+                Text("Privacy, Storage & Cache")
             } footer: {
                 Text("OAuth credentials are stored strictly in Apple's iOS Keychain per profile. No advertising SDKs or tracking analytics are embedded.")
             }
@@ -240,11 +250,44 @@ public struct SettingsView: View {
             } footer: {
                 Text("Credentials are never hardcoded. Configure your Google Cloud iOS OAuth Client ID and YouTube Data API v3 key to enable live account subscriptions and YouTube catalog sync.")
             }
+
+            // 7. Application Information
+            Section("About StreamVault") {
+                HStack {
+                    Text("Version")
+                    Spacer()
+                    Text("2.0.0 (Native iOS)")
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .listRowBackground(palette.card)
+
+                HStack {
+                    Text("Architecture")
+                    Spacer()
+                    Text("SwiftUI • AVFoundation • SwiftData")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .listRowBackground(palette.card)
+
+                HStack {
+                    Text("Music Audio Engine")
+                    Spacer()
+                    Text("Audio-Only (Audius + Open Audio)")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .listRowBackground(palette.card)
+            }
         }
         .scrollContentBackground(.hidden)
         .background(palette.canvas.ignoresSafeArea())
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            let bytes = await ImageCacheManager.shared.diskCacheSizeBytes()
+            cacheSizeText = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        }
         .sheet(isPresented: $showHistorySheet) {
             HistoryManagementView(initialTab: env.playback.currentMode == .video ? .video : .music)
                 .environment(\.svPalette, palette)

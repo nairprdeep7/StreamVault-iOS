@@ -252,7 +252,37 @@ public struct MusicFullPlayerView: View {
                     .accessibilityLabel("Repeat mode: \(audio.repeatMode.rawValue)")
                 }
 
-                // Attribution footnote
+                // Audio Quality selector + Attribution footnote
+                HStack(spacing: 12) {
+                    Menu {
+                        ForEach(AudioQualityPreference.allCases) { quality in
+                            Button {
+                                audio.setAudioQuality(quality)
+                            } label: {
+                                HStack {
+                                    Text(quality.title)
+                                    if env.settings.audioQualityPreference == quality {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "hifispeaker.fill")
+                                .font(.caption2)
+                            Text("Audio: \(env.settings.audioQualityPreference.shortLabel)")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(palette.card)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(palette.border, lineWidth: 1))
+                    }
+                }
+
                 Text("\(track.sourceAttribution) • \(track.genre.rawValue) • \(String(track.releaseYear))")
                     .font(.caption2)
                     .foregroundStyle(palette.textTertiary)

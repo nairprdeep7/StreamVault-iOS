@@ -1,16 +1,101 @@
 import Foundation
 
-/// Authorised audio-only music client powered by Apple's official iTunes Search API
-/// combined with open-license full-length audio streams for uninterrupted background playback.
-/// Never loads, extracts, or renders video.
+/// Legally authorised audio-only music client for Music Mode:
+/// 1. Primary: Audius Official Open Music API (https://api.audius.co/v1) — full-length tracks
+///    uploaded by artists with zero 30-second cap and full background/lock-screen playback.
+/// 2. Secondary fallback: Apple's official iTunes Search API (30s previews when a commercial
+///    track is not available on Audius, transparently attributed).
+/// Strictly audio-only: never loads, extracts, or renders video.
 public actor AuthorisedMusicAPIClient {
+    private static let audiusBaseURL = "https://api.audius.co/v1"
+    private static let appName = "StreamVault"
     private let session: URLSession
 
     public init(session: URLSession = .shared) {
-        self.session = session
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 12
+        config.httpMaximumConnectionsPerHost = 6
+        self.session = URLSession(configuration: config)
     }
 
-    public func searchSongs(query: String, limit: Int = 25) async throws -> [MusicTrack] {
+    // MARK: - Primary: Audius Official Full-Length Audio API
+
+    public func fetchTrendingFullTracks(limit: Int = 20) async throws -> [MusicTrack] {
+        var components = URLComponents(string: "\(Self.audiusBaseURL)/tracks/trending")!
+        components.queryItems = [
+            URLQueryItem(name: "app_name", value: Self.appName),
+            URLQueryItem(name: "limit", value: String(min(limit, 30)))
+        ]
+        var request = URLRequest(url: components.url!)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try Self.decodeAudiusTracks(from: data)
+    }
+
+    public func searchFullTracks(query: String, limit: Int = 25) async throws -> [MusicTrack] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        var components = URLComponents(string: "\(Self.audiusBaseURL)/tracks/search")!
+        components.queryItems = [
+            URLQueryItem(name: "query", value: trimmed),
+            URLQueryItem(name: "app_name", value: Self.appName),
+            URLQueryItem(name: "limit", value: String(min(limit, 30)))
+        ]
+        var request = URLRequest(url: components.url!)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try Self.decodeAudiusTracks(from: data)
+    }
+
+    public static func decodeAudiusTracks(from data: Data) throws -> [MusicTrack] {
+        let decoded = try JSONDecoder().decode(AudiusTrackListResponse.self, from: data)
+        return decoded.data.compactMap { item in
+            guard item.is_available != false,
+                  item.is_unlisted != true,
+                  let duration = item.duration, duration > 15,
+                  let streamURL = URL(string: "\(Self.audiusBaseURL)/tracks/\(item.id)/stream?app_name=\(Self.appName)") else {
+                return nil
+            }
+            let artString = item.artwork?.large
+                ?? item.artwork?.medium
+                ?? item.artwork?.small
+                ?? item.user?.profile_picture?.medium
+                ?? "https://picsum.photos/seed/audius-\(item.id)/600/600"
+            guard let artworkURL = URL(string: artString) else { return nil }
+
+            let artistName = item.user?.name ?? "Independent Artist"
+            let artistID = "audius_user_\(item.user?.id ?? item.id)"
+            let year = Int((item.release_date ?? "2026").prefix(4)) ?? 2026
+
+            return MusicTrack(
+                id: "audius_\(item.id)",
+                title: item.title,
+                artistName: artistName,
+                artistID: artistID,
+                albumTitle: item.genre?.isEmpty == false ? "\(item.genre!) Single" : "Audius Release",
+                albumID: "audius_alb_\(item.id)",
+                artworkURL: artworkURL,
+                audioStreamURL: streamURL,
+                durationSeconds: TimeInterval(duration),
+                genre: Self.mapGenre(item.genre),
+                releaseYear: year,
+                lyrics: item.description?.isEmpty == false ? item.description : nil,
+                sourceAttribution: "Full Track • Audius Open Audio",
+                allowsBackgroundPlayback: true
+            )
+        }
+    }
+
+    // MARK: - Secondary Fallback: Apple Official iTunes Search API (30s Previews)
+
+    public func searchITunesPreviews(query: String, limit: Int = 15) async throws -> [MusicTrack] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -19,11 +104,11 @@ public actor AuthorisedMusicAPIClient {
             URLQueryItem(name: "term", value: trimmed),
             URLQueryItem(name: "media", value: "music"),
             URLQueryItem(name: "entity", value: "song"),
-            URLQueryItem(name: "limit", value: String(min(limit, 30)))
+            URLQueryItem(name: "limit", value: String(min(limit, 25)))
         ]
 
         var request = URLRequest(url: components.url!)
-        request.timeoutInterval = 12
+        request.timeoutInterval = 10
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -41,8 +126,7 @@ public actor AuthorisedMusicAPIClient {
                   let artworkURL = URL(string: artStr) else {
                 return nil
             }
-            let duration = TimeInterval(item.trackTimeMillis ?? 30_000) / 1000.0
-            let year = Int((item.releaseDate ?? "2024").prefix(4)) ?? 2024
+            let year = Int((item.releaseDate ?? "2025").prefix(4)) ?? 2025
             return MusicTrack(
                 id: "itunes_\(trackID)",
                 title: title,
@@ -52,11 +136,11 @@ public actor AuthorisedMusicAPIClient {
                 albumID: "album_\(item.collectionId ?? trackID)",
                 artworkURL: artworkURL,
                 audioStreamURL: audioURL,
-                durationSeconds: min(duration, 30), // iTunes Search API provides official 30s AAC previews
+                durationSeconds: 30,
                 genre: Self.mapGenre(item.primaryGenreName),
                 releaseYear: year,
                 lyrics: nil,
-                sourceAttribution: "Apple iTunes Preview (Authorised Audio)",
+                sourceAttribution: "30s Preview • Apple iTunes",
                 allowsBackgroundPlayback: true
             )
         }
@@ -64,14 +148,52 @@ public actor AuthorisedMusicAPIClient {
 
     private static func mapGenre(_ name: String?) -> MusicCategory {
         let lower = (name ?? "").lowercased()
-        if lower.contains("electronic") || lower.contains("dance") { return .electronic }
-        if lower.contains("ambient") || lower.contains("new age") { return .ambient }
-        if lower.contains("indie") || lower.contains("alternative") { return .indie }
-        if lower.contains("jazz") { return .jazz }
-        if lower.contains("classical") { return .classical }
-        if lower.contains("hip-hop") || lower.contains("rap") { return .hipHop }
-        if lower.contains("rock") { return .rock }
+        if lower.contains("electronic") || lower.contains("dance") || lower.contains("house") || lower.contains("dubstep") || lower.contains("techno") { return .electronic }
+        if lower.contains("ambient") || lower.contains("lo-fi") || lower.contains("lofi") || lower.contains("new age") { return .ambient }
+        if lower.contains("indie") || lower.contains("alternative") || lower.contains("pop") { return .indie }
+        if lower.contains("jazz") || lower.contains("soul") || lower.contains("r&b") { return .jazz }
+        if lower.contains("classical") || lower.contains("soundtrack") { return .classical }
+        if lower.contains("hip-hop") || lower.contains("rap") || lower.contains("trap") { return .hipHop }
+        if lower.contains("rock") || lower.contains("metal") || lower.contains("punk") { return .rock }
         return .trending
+    }
+
+    // MARK: - DTOs
+
+    private struct AudiusTrackListResponse: Decodable {
+        let data: [AudiusTrackDTO]
+    }
+
+    private struct AudiusTrackDTO: Decodable {
+        let id: String
+        let title: String
+        let duration: Int?
+        let genre: String?
+        let release_date: String?
+        let is_unlisted: Bool?
+        let is_available: Bool?
+        let description: String?
+        let artwork: AudiusImageSet?
+        let user: AudiusUserDTO?
+    }
+
+    private struct AudiusUserDTO: Decodable {
+        let id: String
+        let name: String?
+        let handle: String?
+        let profile_picture: AudiusImageSet?
+    }
+
+    private struct AudiusImageSet: Decodable {
+        let small: String?
+        let medium: String?
+        let large: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case small = "150x150"
+            case medium = "480x480"
+            case large = "1000x1000"
+        }
     }
 
     private struct ITunesSearchResponse: Decodable {

@@ -8,6 +8,7 @@ public final class GlobalSettingsStore {
     private enum Keys {
         static let activeMode = "streamvault.global.activeMode"
         static let videoQuality = "streamvault.global.sharedVideoQuality"
+        static let audioQuality = "streamvault.global.audioQuality"
         static let defaultPlaybackSpeed = "streamvault.global.defaultPlaybackSpeed"
         static let captionsEnabledByDefault = "streamvault.global.captionsEnabled"
         static let preferredCaptionLanguage = "streamvault.global.preferredCaptionLanguage"
@@ -33,6 +34,11 @@ public final class GlobalSettingsStore {
                 defaults.set(data, forKey: Keys.videoQuality)
             }
         }
+    }
+
+    /// Audio quality preference for Music Mode (Auto Adaptive, High, Standard, Data Saver).
+    public var audioQualityPreference: AudioQualityPreference {
+        didSet { defaults.set(audioQualityPreference.rawValue, forKey: Keys.audioQuality) }
     }
 
     public var defaultPlaybackSpeed: Float {
@@ -92,6 +98,13 @@ public final class GlobalSettingsStore {
             self.sharedVideoQuality = decoded
         } else {
             self.sharedVideoQuality = .autoHighestSuitable
+        }
+
+        if let rawAudio = defaults.string(forKey: Keys.audioQuality),
+           let parsedAudio = AudioQualityPreference(rawValue: rawAudio) {
+            self.audioQualityPreference = parsedAudio
+        } else {
+            self.audioQualityPreference = .autoAdaptive
         }
 
         let storedSpeed = defaults.float(forKey: Keys.defaultPlaybackSpeed)

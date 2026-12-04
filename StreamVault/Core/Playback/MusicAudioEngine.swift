@@ -30,6 +30,7 @@ public final class MusicAudioEngine {
     private var originalQueue: [MusicTrack] = []
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var timeControlObservation: NSKeyValueObservation?
@@ -211,6 +212,17 @@ public final class MusicAudioEngine {
         prebufferNextGaplessItem()
     }
 
+    /// Updates Music Mode audio quality preference and applies immediately to active & buffered items.
+    public func setAudioQuality(_ quality: AudioQualityPreference) {
+        settings.audioQualityPreference = quality
+        if let items = queuePlayer?.items() {
+            for item in items {
+                item.preferredPeakBitRate = quality.preferredPeakBitRateBps
+                item.preferredForwardBufferDuration = quality.forwardBufferDuration
+            }
+        }
+    }
+
     /// Immediately terminates music playback, clears Now Playing / Remote Controls, and releases the session.
     /// Called synchronously when switching from Music Mode back to Video Mode.
     public func teardownImmediately() {
@@ -229,6 +241,10 @@ public final class MusicAudioEngine {
             NotificationCenter.default.removeObserver(endObserver)
         }
         endObserver = nil
+        if let stallObserver {
+            NotificationCenter.default.removeObserver(stallObserver)
+        }
+        stallObserver = nil
 
         queuePlayer?.pause()
         queuePlayer?.removeAllItems()
@@ -257,6 +273,10 @@ public final class MusicAudioEngine {
             NotificationCenter.default.removeObserver(endObserver)
         }
         endObserver = nil
+        if let stallObserver {
+            NotificationCenter.default.removeObserver(stallObserver)
+        }
+        stallObserver = nil
 
         currentTrack = track
         currentTime = max(0, startPosition)
@@ -319,7 +339,9 @@ public final class MusicAudioEngine {
     private func makeAudioOnlyPlayerItem(for track: MusicTrack) -> AVPlayerItem {
         let asset = AVURLAsset(url: track.audioStreamURL)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 15.0
+        let quality = settings.audioQualityPreference
+        item.preferredForwardBufferDuration = quality.forwardBufferDuration
+        item.preferredPeakBitRate = quality.preferredPeakBitRateBps
         return item
     }
 
@@ -379,6 +401,20 @@ public final class MusicAudioEngine {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handleTrackCompleted()
+            }
+        }
+
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isBuffering = true
+                if self.isPlaying {
+                    self.queuePlayer?.play()
+                }
             }
         }
     }

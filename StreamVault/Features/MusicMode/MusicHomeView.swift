@@ -246,7 +246,8 @@ public struct MusicHomeView: View {
             .padding(.bottom, 108)
         }
         .refreshable {
-            await env.catalog.loadMusicHomeIfNeeded(force: true)
+            let token = await env.accountManager.validAccessToken(for: env.accountManager.activeProfile)
+            await env.catalog.loadMusicHomeIfNeeded(accessToken: token, force: true)
         }
     }
 

@@ -57,4 +57,38 @@ final class VideoQualityEngineTests: XCTestCase {
 
         XCTAssertEqual(wifiChoice?.resolution, .p1080)
     }
+
+    func testAudiusFullLengthTrackDecodingProducesStreamURLWithout30SecondCap() throws {
+        let json = """
+        {
+          "data": [
+            {
+              "id": "abc123",
+              "title": "Midnight Velocity",
+              "duration": 264,
+              "genre": "Electronic",
+              "release_date": "2026-04-01",
+              "is_unlisted": false,
+              "is_available": true,
+              "artwork": { "1000x1000": "https://cdn.example.com/art1000.jpg" },
+              "user": { "id": "u1", "name": "Nova Synth", "handle": "novasynth" }
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let tracks = try AuthorisedMusicAPIClient.decodeAudiusTracks(from: json)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks[0].title, "Midnight Velocity")
+        XCTAssertEqual(tracks[0].durationSeconds, 264)
+        XCTAssertTrue(tracks[0].audioStreamURL.absoluteString.contains("/tracks/abc123/stream?app_name=StreamVault"))
+        XCTAssertTrue(tracks[0].allowsBackgroundPlayback)
+    }
+
+    func testAudioQualityBitratesAndBufferDurations() {
+        XCTAssertEqual(AudioQualityPreference.autoAdaptive.preferredPeakBitRateBps, 0)
+        XCTAssertEqual(AudioQualityPreference.high320.preferredPeakBitRateBps, 320_000)
+        XCTAssertEqual(AudioQualityPreference.standard160.preferredPeakBitRateBps, 160_000)
+        XCTAssertEqual(AudioQualityPreference.dataSaver96.preferredPeakBitRateBps, 96_000)
+    }
 }
