@@ -1,0 +1,76 @@
+name: Build StreamVault iOS (.ipa)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || echo "/Applications/Xcode.app")
+          echo "Using Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Build Release StreamVault.app (Unsigned for Sideloading)
+        run: |
+          xcodebuild clean build \
+            -project StreamVault.xcodeproj \
+            -scheme StreamVault \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Payload into StreamVault-unsigned.ipa
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/StreamVault.app"
+          test -d "$APP_PATH"
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -r -y StreamVault-unsigned.ipa Payload
+          ls -lh StreamVault-unsigned.ipa
+
+      - name: Upload StreamVault-unsigned.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamVault-iOS-IPA
+          path: build/StreamVault-unsigned.ipa
+          retention-days: 30
+
+  unit-tests:
+    name: Run StreamVault XCTest Suite
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || echo "/Applications/Xcode.app")
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+
+      - name: Run Unit Tests on iOS Simulator
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone | grep -oE '[0-9A-F-]{36}' | head -n 1)
+          echo "Running tests on simulator ID: $SIM_ID"
+          xcodebuild test \
+            -project StreamVault.xcodeproj \
+            -scheme StreamVault \
+            -destination "id=$SIM_ID" \
+            CODE_SIGNING_ALLOWED=NO
