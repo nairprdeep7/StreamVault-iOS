@@ -21,7 +21,9 @@ jobs:
 
       - name: Build Release StreamVault.app (Unsigned for Sideloading)
         run: |
-          xcodebuild clean build \
+          set -o pipefail
+          mkdir -p build
+          if ! xcodebuild clean build \
             -project StreamVault.xcodeproj \
             -scheme StreamVault \
             -configuration Release \
@@ -31,7 +33,21 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=NO
+            AD_HOC_CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/xcodebuild.log; then
+            echo "=== EXTRACTING XCODE ERRORS ==="
+            grep -E "error:|fatal error:|BUILD FAILED" build/xcodebuild.log | head -n 25 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
+
+      - name: Upload Build Log on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          retention-days: 7
 
       - name: Package Payload into StreamVault-unsigned.ipa
         run: |
