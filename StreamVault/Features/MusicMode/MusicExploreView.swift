@@ -7,12 +7,14 @@ public struct MusicExploreView: View {
     @Environment(AppEnvironment.self) private var env
 
     @State private var selectedCategory: MusicCategory = .trending
+    @State private var categoryTracks: [MusicTrack] = []
+    @State private var isLoadingCategory: Bool = false
 
     public init() {}
 
     public var body: some View {
         let audioEngine = env.playback.musicEngine
-        let filteredTracks = tracksForSelectedCategory()
+        let filteredTracks = categoryTracks.isEmpty ? tracksForSelectedCategory() : categoryTracks
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
@@ -98,26 +100,41 @@ public struct MusicExploreView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionHeaderRow(
                         title: "\(selectedCategory.rawValue) Tracks",
-                        subtitle: "\(filteredTracks.count) authorised audio tracks"
+                        subtitle: "\(filteredTracks.count) full-length Audius tracks"
                     )
-                    ForEach(filteredTracks) { track in
-                        MusicTrackRow(
-                            track: track,
-                            isCurrentTrack: audioEngine.currentTrack?.id == track.id,
-                            isPlaying: audioEngine.isPlaying,
-                            onPlay: {
-                                env.playback.playMusic(track: track, inQueue: filteredTracks)
-                            },
-                            onAddToQueue: {
-                                audioEngine.addToQueue(track)
-                            }
-                        )
+                    if isLoadingCategory {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(palette.accent)
+                            Text("Loading full-length tracks…")
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        .padding(.vertical, 16)
+                    } else {
+                        ForEach(filteredTracks) { track in
+                            MusicTrackRow(
+                                track: track,
+                                isCurrentTrack: audioEngine.currentTrack?.id == track.id,
+                                isPlaying: audioEngine.isPlaying,
+                                onPlay: {
+                                    env.playback.playMusic(track: track, inQueue: filteredTracks)
+                                },
+                                onAddToQueue: {
+                                    audioEngine.addToQueue(track)
+                                }
+                            )
+                        }
                     }
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 108)
+        }
+        .task(id: selectedCategory) {
+            isLoadingCategory = true
+            categoryTracks = await env.catalog.loadMusicTracks(for: selectedCategory)
+            isLoadingCategory = false
         }
     }
 

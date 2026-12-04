@@ -62,7 +62,7 @@ public actor YouTubeDataAPIClient {
         sort: SearchSortOption,
         apiKey: String,
         accessToken: String? = nil,
-        maxResults: Int = 20
+        maxResults: Int = 25
     ) async throws -> [VideoItem] {
         let order: String
         switch sort {
@@ -74,7 +74,7 @@ public actor YouTubeDataAPIClient {
         let searchItems = [
             URLQueryItem(name: "part", value: "snippet"),
             URLQueryItem(name: "type", value: "video"),
-            URLQueryItem(name: "videoDuration", value: "medium"), // Helps exclude Shorts server-side too
+            URLQueryItem(name: "videoEmbeddable", value: "true"),
             URLQueryItem(name: "order", value: order),
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "maxResults", value: String(min(maxResults, 25)))
@@ -91,6 +91,40 @@ public actor YouTubeDataAPIClient {
         let detailsData = try await sendGET(path: "/videos", queryItems: detailsItems, apiKey: apiKey, accessToken: accessToken)
         let detailsResp = try decode(YTVideosListResponse.self, from: detailsData)
         return detailsResp.items.compactMap { mapVideo($0, fallbackCategory: .trending) }
+    }
+
+    public func searchChannels(
+        query: String,
+        apiKey: String,
+        accessToken: String? = nil,
+        maxResults: Int = 10
+    ) async throws -> [ChannelItem] {
+        let items = [
+            URLQueryItem(name: "part", value: "snippet"),
+            URLQueryItem(name: "type", value: "channel"),
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "maxResults", value: String(min(maxResults, 15)))
+        ]
+        let data = try await sendGET(path: "/search", queryItems: items, apiKey: apiKey, accessToken: accessToken)
+        let resp = try decode(YTSearchChannelListResponse.self, from: data)
+        return resp.items.compactMap { item in
+            guard let cid = item.id.channelId,
+                  let thumbStr = item.snippet.thumbnails.high?.url ?? item.snippet.thumbnails.medium?.url ?? item.snippet.thumbnails.default?.url,
+                  let avatarURL = URL(string: thumbStr) else {
+                return nil
+            }
+            let title = item.snippet.title
+            let isMusic = title.localizedCaseInsensitiveContains("music") || title.localizedCaseInsensitiveContains("vevo")
+            return ChannelItem(
+                id: cid,
+                name: title,
+                handle: "@\(title.lowercased().replacingOccurrences(of: " ", with: ""))",
+                avatarURL: avatarURL,
+                subscriberCountText: "YouTube Channel",
+                descriptionText: item.snippet.description,
+                isMusicCreator: isMusic
+            )
+        }
     }
 
     public func fetchUserSubscriptions(
@@ -289,6 +323,12 @@ public actor YouTubeDataAPIClient {
     private struct YTSearchListResponse: Decodable { let items: [YTSearchItemDTO] }
     private struct YTSearchItemDTO: Decodable { let id: YTSearchIDDTO }
     private struct YTSearchIDDTO: Decodable { let videoId: String? }
+    private struct YTSearchChannelListResponse: Decodable { let items: [YTSearchChannelItemDTO] }
+    private struct YTSearchChannelItemDTO: Decodable {
+        let id: YTSearchChannelIDDTO
+        let snippet: YTSnippetDTO
+    }
+    private struct YTSearchChannelIDDTO: Decodable { let channelId: String? }
     private struct YTSnippetDTO: Decodable {
         let title: String
         let description: String

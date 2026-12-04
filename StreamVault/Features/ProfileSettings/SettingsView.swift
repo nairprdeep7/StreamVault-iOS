@@ -199,7 +199,12 @@ public struct SettingsView: View {
                         if !account.isGuest {
                             HStack(spacing: 12) {
                                 Button(state.isAuthorized ? "Re-Authorize OAuth" : "Authorize Google Access") {
-                                    Task { await env.accountManager.authorizeProfile(account) }
+                                    Task {
+                                        await env.accountManager.authorizeProfile(account)
+                                        if let token = await env.accountManager.validAccessToken(for: env.accountManager.activeProfile) {
+                                            await env.catalog.loadVideoHomeIfNeeded(accessToken: token, force: true)
+                                        }
+                                    }
                                 }
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(palette.accent)
@@ -252,11 +257,11 @@ public struct SettingsView: View {
             }
 
             // 7. Application Information
-            Section("About StreamVault") {
+            Section("About REy") {
                 HStack {
-                    Text("Version")
+                    Text("App Name")
                     Spacer()
-                    Text("2.0.0 (Native iOS)")
+                    Text("REy (v2.1.0)")
                         .foregroundStyle(palette.textSecondary)
                 }
                 .listRowBackground(palette.card)
@@ -273,7 +278,7 @@ public struct SettingsView: View {
                 HStack {
                     Text("Music Audio Engine")
                     Spacer()
-                    Text("Audio-Only (Audius + Open Audio)")
+                    Text("100% Open-Source Audius Full Tracks")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }

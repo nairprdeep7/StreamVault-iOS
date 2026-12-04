@@ -1,13 +1,16 @@
-name: Build StreamVault iOS (.ipa)
+name: Build REy iOS (.ipa)
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
-    name: Build Unsigned iOS IPA
+    name: Build Unsigned REy iOS IPA
     runs-on: macos-15-intel
 
     steps:
@@ -19,7 +22,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Build Release StreamVault.app (Unsigned for Sideloading)
+      - name: Build Release REy App (Unsigned for Sideloading)
         run: |
           set -o pipefail
           mkdir -p build
@@ -49,24 +52,36 @@ jobs:
           path: build/xcodebuild.log
           retention-days: 7
 
-      - name: Package Payload into StreamVault-unsigned.ipa
+      - name: Package Payload into REy-unsigned.ipa
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/StreamVault.app"
           test -d "$APP_PATH"
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           cd build
-          zip -r -y StreamVault-unsigned.ipa Payload
-          ls -lh StreamVault-unsigned.ipa
+          zip -r -y REy-unsigned.ipa Payload
+          ls -lh REy-unsigned.ipa
 
-      - name: Upload StreamVault-unsigned.ipa Artifact
+      - name: Upload REy-unsigned.ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamVault-iOS-IPA
-          path: build/StreamVault-unsigned.ipa
+          name: REy-iOS-IPA
+          path: build/REy-unsigned.ipa
           retention-days: 30
 
-      - name: Run StreamVault XCTest Suite
+      - name: Publish Direct Public Download Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/REy-unsigned.ipa --clobber
+            gh release edit "$TAG" --title "REy for iOS (Latest Build)" --notes "Latest unsigned iOS IPA build for sideloading with Sideloadly or AltServer. Commit: ${GITHUB_SHA}"
+          else
+            gh release create "$TAG" build/REy-unsigned.ipa --title "REy for iOS (Latest Build)" --notes "Latest unsigned iOS IPA build for sideloading with Sideloadly or AltServer. Commit: ${GITHUB_SHA}"
+          fi
+
+      - name: Run REy XCTest Suite
         continue-on-error: true
         run: |
           SIM_ID=$(xcrun simctl list devices available iPhone | grep -oE '[0-9A-F-]{36}' | head -n 1)

@@ -59,7 +59,12 @@ public struct ProfileSheetView: View {
 
                     if !active.isGuest && !authState.isAuthorized {
                         Button {
-                            Task { await env.accountManager.authorizeProfile(active) }
+                            Task {
+                                await env.accountManager.authorizeProfile(active)
+                                if let token = await env.accountManager.validAccessToken(for: active) {
+                                    await env.catalog.loadVideoHomeIfNeeded(accessToken: token, force: true)
+                                }
+                            }
                         } label: {
                             HStack {
                                 Image(systemName: "key.fill")

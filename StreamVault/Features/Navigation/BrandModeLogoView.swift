@@ -63,7 +63,7 @@ public struct BrandModeLogoView: View {
                 .frame(width: 40, height: 28)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("StreamVault")
+                    Text("REy")
                         .font(.system(.headline, design: .rounded).weight(.bold))
                         .foregroundStyle(palette.textPrimary)
                     Text(mode == .video ? "Video Mode" : "Music Audio")
@@ -75,7 +75,7 @@ public struct BrandModeLogoView: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .medium), trigger: mode)
-        .accessibilityLabel(mode == .video ? "StreamVault Video Mode Logo" : "StreamVault Music Mode Logo")
+        .accessibilityLabel(mode == .video ? "REy Video Mode Logo" : "REy Music Mode Logo")
         .accessibilityHint(mode.accessibilitySwitchHint)
     }
 }

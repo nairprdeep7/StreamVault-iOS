@@ -92,6 +92,18 @@ public final class MediaCatalogRepository {
         return filtered.isEmpty ? all : filtered
     }
 
+    public func loadMusicTracks(for category: MusicCategory) async -> [MusicTrack] {
+        if let live = try? await musicClient.fetchTrendingFullTracks(genre: category, limit: 20),
+           !live.isEmpty {
+            return live
+        }
+        if category == .trending {
+            return allKnownTracks
+        }
+        let filtered = allKnownTracks.filter { $0.genre == category }
+        return filtered.isEmpty ? allKnownTracks : filtered
+    }
+
     public func loadMusicHomeIfNeeded(accessToken: String? = nil, force: Bool = false) async {
         if !force, let last = lastMusicRefresh, Date().timeIntervalSince(last) < cacheTTL, !recommendedTracks.isEmpty {
             return
@@ -103,11 +115,15 @@ public final class MediaCatalogRepository {
         seedMusicFeedsFromBuiltIn()
 
         // 1. Primary authorised full-length audio feed via Audius Open Music API (zero 30s limit)
-        if let audiusTrending = try? await musicClient.fetchTrendingFullTracks(limit: 18),
-           !audiusTrending.isEmpty {
-            let merged = audiusTrending + Self.openLicenseTracks
-            self.recommendedTracks = Array(audiusTrending.prefix(12))
-            self.popularTracks = merged
+        do {
+            let audiusTrending = try await musicClient.fetchTrendingFullTracks(limit: 24)
+            if !audiusTrending.isEmpty {
+                let merged = audiusTrending + Self.openLicenseTracks
+                self.recommendedTracks = Array(audiusTrending.prefix(12))
+                self.popularTracks = merged
+            }
+        } catch {
+            self.musicFeedError = "Audius catalog refresh failed (\(error.localizedDescription)). Showing built-in full-length tracks."
         }
 
         // 2. Unified YouTube Data API v3 metadata discovery: enrich Music Creators from authorized YouTube music channels
@@ -140,16 +156,34 @@ public final class MediaCatalogRepository {
         }
 
         let apiKey = settings.youTubeAPIKey
-        if (!apiKey.isEmpty || accessToken != nil), (filter == .all || filter == .videos) {
-            if let remote = try? await youTubeClient.searchVideos(
-                query: trimmed,
-                sort: sort,
-                apiKey: apiKey,
-                accessToken: accessToken,
-                maxResults: 15
-            ) {
+        var matchedChannels = videoChannels.filter {
+            $0.name.localizedCaseInsensitiveContains(trimmed)
+                || $0.handle.localizedCaseInsensitiveContains(trimmed)
+                || $0.descriptionText.localizedCaseInsensitiveContains(trimmed)
+        }
+
+        if !apiKey.isEmpty || (accessToken != nil && !(accessToken?.isEmpty ?? true)) {
+            if filter == .all || filter == .videos {
+                let remoteVideos = try await youTubeClient.searchVideos(
+                    query: trimmed,
+                    sort: sort,
+                    apiKey: apiKey,
+                    accessToken: accessToken,
+                    maxResults: 25
+                )
                 let existingIDs = Set(matchedVideos.map(\.id))
-                matchedVideos.append(contentsOf: remote.filter { !existingIDs.contains($0.id) })
+                matchedVideos = remoteVideos + matchedVideos.filter { !existingIDs.contains($0.id) }
+            }
+            if filter == .all || filter == .channels {
+                if let remoteChannels = try? await youTubeClient.searchChannels(
+                    query: trimmed,
+                    apiKey: apiKey,
+                    accessToken: accessToken,
+                    maxResults: 10
+                ) {
+                    let existingChannelIDs = Set(matchedChannels.map(\.id))
+                    matchedChannels = remoteChannels + matchedChannels.filter { !existingChannelIDs.contains($0.id) }
+                }
             }
         }
 
@@ -162,12 +196,6 @@ public final class MediaCatalogRepository {
         case .relevance: break
         case .newest: matchedVideos.sort { $0.publishedAt > $1.publishedAt }
         case .duration: matchedVideos.sort { $0.durationSeconds > $1.durationSeconds }
-        }
-
-        let matchedChannels = videoChannels.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmed)
-                || $0.handle.localizedCaseInsensitiveContains(trimmed)
-                || $0.descriptionText.localizedCaseInsensitiveContains(trimmed)
         }
 
         let matchedPlaylists = builtInVideoPlaylists.filter {
@@ -198,17 +226,22 @@ public final class MediaCatalogRepository {
                 || $0.genre.rawValue.localizedCaseInsensitiveContains(trimmed)
         }
 
+        var matchedArtists = musicChannels.filter {
+            $0.name.localizedCaseInsensitiveContains(trimmed)
+                || $0.descriptionText.localizedCaseInsensitiveContains(trimmed)
+        }
+
         if filter == .all || filter == .songs {
-            // Primary: Audius full-length tracks (no 30s cutoff)
-            if let audiusResults = try? await musicClient.searchFullTracks(query: trimmed, limit: 25) {
-                let existing = Set(localTracks.map(\.id))
-                localTracks = audiusResults.filter { !existing.contains($0.id) } + localTracks
-            }
-            // Secondary fallback: Apple iTunes 30s previews only if fewer than 6 full-length matches
-            if localTracks.count < 6,
-               let previewResults = try? await musicClient.searchITunesPreviews(query: trimmed, limit: 12) {
-                let existing = Set(localTracks.map(\.id))
-                localTracks.append(contentsOf: previewResults.filter { !existing.contains($0.id) })
+            // 100% Open-Source Audius Full-Length Audio Search (zero 30-second previews)
+            let audiusResults = try await musicClient.searchFullTracks(query: trimmed, limit: 30)
+            let existing = Set(audiusResults.map(\.id))
+            localTracks = audiusResults + localTracks.filter { !existing.contains($0.id) }
+        }
+
+        if filter == .all || filter == .artists {
+            if let audiusArtists = try? await musicClient.searchArtists(query: trimmed, limit: 12) {
+                let existing = Set(audiusArtists.map(\.id))
+                matchedArtists = audiusArtists + matchedArtists.filter { !existing.contains($0.id) }
             }
         }
 
@@ -216,11 +249,6 @@ public final class MediaCatalogRepository {
         case .relevance: break
         case .newest: localTracks.sort { $0.releaseYear > $1.releaseYear }
         case .duration: localTracks.sort { $0.durationSeconds > $1.durationSeconds }
-        }
-
-        let matchedArtists = musicChannels.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmed)
-                || $0.descriptionText.localizedCaseInsensitiveContains(trimmed)
         }
 
         let matchedAlbums = musicAlbums.filter {
