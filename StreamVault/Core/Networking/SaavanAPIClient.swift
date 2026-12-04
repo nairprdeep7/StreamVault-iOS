@@ -389,13 +389,19 @@ public actor SaavanAPIClient {
     private static func mapAlbum(_ dto: SaavanAlbumDTO) -> MusicAlbum? {
         let art = selectBestImageURL(from: dto.image ?? [])
             ?? URL(string: "https://picsum.photos/seed/saavan-alb-\(dto.id)/500/500")!
-        let artistNames = (dto.artists?.primary ?? []).map { decodeHTMLEntities($0.name) }.joined(separator: ", ")
+        let albumArtists: [SaavanArtistRefDTO]
+        if let primary = dto.artists?.primary, !primary.isEmpty {
+            albumArtists = primary
+        } else {
+            albumArtists = dto.artists?.all ?? []
+        }
+        let artistNames = albumArtists.map { decodeHTMLEntities($0.name) }.joined(separator: ", ")
         let year = dto.year ?? 2026
         return MusicAlbum(
             id: "saavan_alb_\(dto.id)",
             title: decodeHTMLEntities(dto.name),
             artistName: artistNames.isEmpty ? (dto.language?.capitalized ?? "साVAN") : artistNames,
-            artistID: dto.artists?.primary?.first.map { "saavan_art_\($0.id)" } ?? "saavan_art_\(dto.id)",
+            artistID: albumArtists.first.map { "saavan_art_\($0.id)" } ?? "saavan_art_\(dto.id)",
             artworkURL: art,
             releaseYear: year,
             genre: .trending,

@@ -119,11 +119,14 @@ public final class GlobalSettingsStore {
         return true
     }
 
-    /// Unofficial shnwazdev-jiosaavn-api base URL (default: https://jio.shnwaz.dev, customizable if self-hosted).
+    /// Live self-hosted shnwazdev-jiosaavn-api production URL deployed on Vercel (bom1 Mumbai).
+    public static let defaultSaavanAPIBaseURL = "https://saavan-api-teal.vercel.app"
+
+    /// Unofficial shnwazdev-jiosaavn-api base URL (default: live Vercel deployment, customizable in Settings).
     public var saavanAPIBaseURL: String {
         didSet {
             let clean = saavanAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            defaults.set(clean.isEmpty ? "https://jio.shnwaz.dev" : clean, forKey: Keys.saavanAPIBaseURL)
+            defaults.set(clean.isEmpty ? Self.defaultSaavanAPIBaseURL : clean, forKey: Keys.saavanAPIBaseURL)
         }
     }
 
@@ -198,7 +201,14 @@ public final class GlobalSettingsStore {
         self.isVideoModeEnabled = defaults.object(forKey: Keys.videoModeEnabled) as? Bool ?? true
         self.isMusicModeEnabled = defaults.object(forKey: Keys.musicModeEnabled) as? Bool ?? true
         self.isSaavanModeEnabled = defaults.object(forKey: Keys.saavanModeEnabled) as? Bool ?? true
-        self.saavanAPIBaseURL = defaults.string(forKey: Keys.saavanAPIBaseURL) ?? "https://jio.shnwaz.dev"
+        let storedSaavanURL = (defaults.string(forKey: Keys.saavanAPIBaseURL) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if storedSaavanURL.isEmpty || storedSaavanURL.contains("jio.shnwaz.dev") {
+            self.saavanAPIBaseURL = Self.defaultSaavanAPIBaseURL
+            defaults.set(Self.defaultSaavanAPIBaseURL, forKey: Keys.saavanAPIBaseURL)
+        } else {
+            self.saavanAPIBaseURL = storedSaavanURL
+        }
         if let rawLang = defaults.string(forKey: Keys.saavanLanguage),
            let parsedLang = SaavanLanguage(rawValue: rawLang) {
             self.saavanLanguage = parsedLang

@@ -330,7 +330,7 @@ public struct SettingsView: View {
                     Text("साVAN API Endpoint (Unofficial shnwazdev-jiosaavn-api)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
-                    TextField("https://jio.shnwaz.dev", text: $settings.saavanAPIBaseURL)
+                    TextField(GlobalSettingsStore.defaultSaavanAPIBaseURL, text: $settings.saavanAPIBaseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -368,7 +368,7 @@ public struct SettingsView: View {
                 HStack {
                     Text("App Name")
                     Spacer()
-                    Text("REy. (v2.2.0)")
+                    Text("REy. (v2.3.1)")
                         .foregroundStyle(palette.textSecondary)
                 }
                 .listRowBackground(palette.card)
