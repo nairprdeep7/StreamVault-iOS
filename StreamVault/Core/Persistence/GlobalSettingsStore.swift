@@ -206,15 +206,15 @@ public final class GlobalSettingsStore {
             self.saavanLanguage = .all
         }
 
-        // Ensure restored lastActiveMode is among enabled modes
-        if !self.isModeEnabled(self.lastActiveMode), let firstEnabled = self.enabledModes.first {
-            self.lastActiveMode = firstEnabled
-        }
-
         let envAPIKey = Bundle.main.object(forInfoDictionaryKey: "YOUTUBE_DATA_API_KEY") as? String ?? ""
         self.youTubeAPIKey = defaults.string(forKey: Keys.youtubeAPIKey) ?? envAPIKey
 
         let envClientID = Bundle.main.object(forInfoDictionaryKey: "GOOGLE_OAUTH_IOS_CLIENT_ID") as? String ?? ""
         self.googleOAuthClientID = defaults.string(forKey: Keys.googleOAuthClientID) ?? envClientID
+
+        // Ensure restored lastActiveMode is among enabled modes (all stored properties initialized)
+        if !self.isModeEnabled(self.lastActiveMode), let firstEnabled = self.enabledModes.first {
+            self.lastActiveMode = firstEnabled
+        }
     }
 }
