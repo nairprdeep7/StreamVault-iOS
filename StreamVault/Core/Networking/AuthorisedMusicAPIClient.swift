@@ -56,41 +56,76 @@ public actor AuthorisedMusicAPIClient {
 
     public static func decodeAudiusTracks(from data: Data) throws -> [MusicTrack] {
         let decoded = try JSONDecoder().decode(AudiusTrackListResponse.self, from: data)
-        return decoded.data.compactMap { item in
-            guard item.is_available != false,
-                  item.is_unlisted != true,
-                  let duration = item.duration, duration > 15,
-                  let streamURL = URL(string: "\(Self.audiusBaseURL)/tracks/\(item.id)/stream?app_name=\(Self.appName)") else {
-                return nil
+        var results: [MusicTrack] = []
+        results.reserveCapacity(decoded.data.count)
+
+        for item in decoded.data {
+            if item.is_available == false || item.is_unlisted == true {
+                continue
             }
-            let artString = item.artwork?.large
-                ?? item.artwork?.medium
-                ?? item.artwork?.small
-                ?? item.user?.profile_picture?.medium
-                ?? "https://picsum.photos/seed/audius-\(item.id)/600/600"
-            guard let artworkURL = URL(string: artString) else { return nil }
+            guard let duration = item.duration, duration > 15 else {
+                continue
+            }
+            let streamStr = "\(Self.audiusBaseURL)/tracks/\(item.id)/stream?app_name=\(Self.appName)"
+            guard let streamURL = URL(string: streamStr) else {
+                continue
+            }
+
+            let artCandidate: String
+            if let large = item.artwork?.large, !large.isEmpty {
+                artCandidate = large
+            } else if let medium = item.artwork?.medium, !medium.isEmpty {
+                artCandidate = medium
+            } else if let small = item.artwork?.small, !small.isEmpty {
+                artCandidate = small
+            } else if let avatar = item.user?.profile_picture?.medium, !avatar.isEmpty {
+                artCandidate = avatar
+            } else {
+                artCandidate = "https://picsum.photos/seed/audius-\(item.id)/600/600"
+            }
+            guard let artworkURL = URL(string: artCandidate) else {
+                continue
+            }
 
             let artistName = item.user?.name ?? "Independent Artist"
-            let artistID = "audius_user_\(item.user?.id ?? item.id)"
-            let year = Int((item.release_date ?? "2026").prefix(4)) ?? 2026
+            let userID = item.user?.id ?? item.id
+            let artistID = "audius_user_\(userID)"
+            let yearPrefix = String((item.release_date ?? "2026").prefix(4))
+            let year = Int(yearPrefix) ?? 2026
 
-            return MusicTrack(
+            let albumTitle: String
+            if let genre = item.genre, !genre.isEmpty {
+                albumTitle = "\(genre) Single"
+            } else {
+                albumTitle = "Audius Release"
+            }
+
+            let lyricsText: String?
+            if let desc = item.description, !desc.isEmpty {
+                lyricsText = desc
+            } else {
+                lyricsText = nil
+            }
+
+            let track = MusicTrack(
                 id: "audius_\(item.id)",
                 title: item.title,
                 artistName: artistName,
                 artistID: artistID,
-                albumTitle: item.genre?.isEmpty == false ? "\(item.genre!) Single" : "Audius Release",
+                albumTitle: albumTitle,
                 albumID: "audius_alb_\(item.id)",
                 artworkURL: artworkURL,
                 audioStreamURL: streamURL,
                 durationSeconds: TimeInterval(duration),
                 genre: Self.mapGenre(item.genre),
                 releaseYear: year,
-                lyrics: item.description?.isEmpty == false ? item.description : nil,
+                lyrics: lyricsText,
                 sourceAttribution: "Full Track • Audius Open Audio",
                 allowsBackgroundPlayback: true
             )
+            results.append(track)
         }
+        return results
     }
 
     // MARK: - Secondary Fallback: Apple Official iTunes Search API (30s Previews)
