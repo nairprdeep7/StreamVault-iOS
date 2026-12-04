@@ -50,6 +50,9 @@ public final class VideoPlayerEngine: NSObject {
     /// Callback invoked periodically and on pause/background/teardown to persist playback position per profile.
     public var onPositionChanged: ((VideoItem, TimeInterval) -> Void)?
 
+    /// Callback invoked when the current video finishes playing (drives Video Mode Auto Play ON/OFF).
+    public var onVideoEnded: ((VideoItem) -> Void)?
+
     private let qualityEngine = VideoQualityEngine()
     private let settings: GlobalSettingsStore
     private let networkMonitor: NetworkMonitor
@@ -488,6 +491,9 @@ public final class VideoPlayerEngine: NSObject {
                 self.isPlaying = false
                 self.persistCurrentPosition()
                 self.updateVideoNowPlayingInfo()
+                if let finished = self.currentVideo {
+                    self.onVideoEnded?(finished)
+                }
             }
         }
     }

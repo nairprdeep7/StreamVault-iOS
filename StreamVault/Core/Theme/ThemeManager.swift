@@ -71,6 +71,31 @@ public struct StreamVaultPalette: Sendable {
             Color(red: 0.988, green: 0.969, blue: 0.969)
         ]
     )
+
+    /// साVAN Very-Light Glowing Mint-Green Theme (high contrast dark emerald lettering)
+    public static let saavanMintGlow = StreamVaultPalette(
+        isDark: false,
+        canvas: Color(red: 0.945, green: 1.000, blue: 0.965),          // #F1FFF6 very light mint
+        surface: Color(red: 0.980, green: 1.000, blue: 0.988),         // #FAFFFC almost white mint
+        card: Color(red: 0.894, green: 0.988, blue: 0.933),            // #E4FCEE subtle mint glow
+        elevatedCard: Color(red: 0.835, green: 0.973, blue: 0.894),    // #D5F8E4 elevated mint
+        accent: Color(red: 0.043, green: 0.365, blue: 0.200),          // #0B5D33 deep dark green
+        accentSecondary: Color(red: 0.082, green: 0.588, blue: 0.329), // #159654 glowing emerald
+        accentSubtle: Color(red: 0.082, green: 0.588, blue: 0.329).opacity(0.16),
+        textPrimary: Color(red: 0.024, green: 0.196, blue: 0.106),     // #06321B dark forest green
+        textSecondary: Color(red: 0.141, green: 0.365, blue: 0.247),   // #245D3F readable green-gray
+        textTertiary: Color(red: 0.275, green: 0.486, blue: 0.376),    // #467C60
+        border: Color(red: 0.722, green: 0.918, blue: 0.808),          // #B8EACE soft mint border
+        success: Color(red: 0.067, green: 0.522, blue: 0.286),
+        warning: Color(red: 0.720, green: 0.440, blue: 0.020),
+        destructive: Color(red: 0.784, green: 0.106, blue: 0.165),
+        brandPlayRed: Color(red: 0.765, green: 0.094, blue: 0.157),
+        heroGradient: [
+            Color(red: 0.745, green: 0.969, blue: 0.847),
+            Color(red: 0.898, green: 0.992, blue: 0.937),
+            Color(red: 0.953, green: 1.000, blue: 0.973)
+        ]
+    )
 }
 
 @MainActor
@@ -103,7 +128,10 @@ public final class ThemeManager {
         }
     }
 
-    public func palette(for systemColorScheme: ColorScheme) -> StreamVaultPalette {
+    public func palette(for systemColorScheme: ColorScheme, mode: AppMode = .video) -> StreamVaultPalette {
+        if mode == .saavan {
+            return .saavanMintGlow
+        }
         switch preference {
         case .darkDeepPurple:
             return .deepPurpleDark
@@ -112,6 +140,13 @@ public final class ThemeManager {
         case .automatic:
             return systemColorScheme == .dark ? .deepPurpleDark : .deepRedLight
         }
+    }
+
+    public func effectiveColorScheme(for mode: AppMode) -> ColorScheme? {
+        if mode == .saavan {
+            return .light
+        }
+        return preferredColorScheme
     }
 }
 

@@ -54,7 +54,7 @@ public struct MusicSubscriptionsView: View {
                         LazyHStack(spacing: 12) {
                             ForEach(creators) { artist in
                                 ChannelChipCard(channel: artist, isSubscribed: true) {
-                                    env.activeChannelSheet = artist
+                                    env.openChannel(artist, in: .music)
                                 }
                             }
                         }
@@ -101,7 +101,7 @@ public struct MusicSubscriptionsView: View {
                         ForEach(discoverable) { artist in
                             HStack(spacing: 12) {
                                 Button {
-                                    env.activeChannelSheet = artist
+                                    env.openChannel(artist, in: .music)
                                 } label: {
                                     HStack(spacing: 12) {
                                         CachedAsyncImage(url: artist.avatarURL) {

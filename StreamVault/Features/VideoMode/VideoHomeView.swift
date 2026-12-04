@@ -18,7 +18,7 @@ public struct VideoHomeView: View {
             LazyVStack(alignment: .leading, spacing: 24) {
                 // Quick search trigger pill
                 Button {
-                    env.isSearchPresented = true
+                    env.openSearch(in: .video)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
@@ -90,7 +90,7 @@ public struct VideoHomeView: View {
                                         for: env.accountManager.activeProfile.id
                                     )
                                     ChannelChipCard(channel: channel, isSubscribed: subbed) {
-                                        env.activeChannelSheet = channel
+                                        env.openChannel(channel, in: .video)
                                     }
                                 }
                             }
@@ -172,17 +172,17 @@ public struct VideoHomeView: View {
 
     private func openChannel(for video: VideoItem) {
         if let existing = env.catalog.videoChannels.first(where: { $0.id == video.channelID }) {
-            env.activeChannelSheet = existing
+            env.openChannel(existing, in: .video)
         } else {
-            env.activeChannelSheet = ChannelItem(
+            env.openChannel(ChannelItem(
                 id: video.channelID,
                 name: video.channelName,
                 handle: "@\(video.channelName.lowercased().replacingOccurrences(of: " ", with: ""))",
                 avatarURL: video.channelAvatarURL ?? video.thumbnailURL,
                 subscriberCountText: "Creator Channel",
-                descriptionText: "Video creator channel on StreamVault.",
+                descriptionText: "Video creator channel on REy.",
                 isMusicCreator: false
-            )
+            ), in: .video)
         }
     }
 }

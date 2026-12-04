@@ -81,7 +81,7 @@ final class PlaybackIsolationTests: XCTestCase {
         XCTAssertEqual(settings.lastActiveMode, .video)
         XCTAssertFalse(coordinator.musicEngine.isPlaying, "Music playback must stop immediately on Video Mode return")
         XCTAssertEqual(coordinator.videoEngine.currentVideo?.id, sampleVideo.id)
-        XCTAssertEqual(coordinator.savedVideoBeforeMusicSwitch?.video.id, sampleVideo.id)
+        XCTAssertEqual(coordinator.savedVideoBeforeModeSwitch?.video.id, sampleVideo.id)
         XCTAssertFalse(coordinator.hasSimultaneousPlayback)
     }
 
@@ -159,5 +159,87 @@ final class PlaybackIsolationTests: XCTestCase {
         XCTAssertEqual(musicEngine.currentTime, 118)
         XCTAssertEqual(musicEngine.queue.count, tracks.count)
         XCTAssertFalse(musicEngine.isPlaying)
+    }
+
+    func testThreeModeIsolationAndVisibilitySwitches() throws {
+        let container = try StreamVaultSchema.makeContainer(inMemory: true)
+        let store = ProfileDataStore(container: container)
+        let settings = GlobalSettingsStore(defaults: defaults)
+        let accounts = AccountManager(defaults: defaults, settings: settings)
+        let network = NetworkMonitor()
+        let coordinator = PlaybackIsolationCoordinator(
+            settings: settings,
+            profileStore: store,
+            accountManager: accounts,
+            networkMonitor: network
+        )
+
+        // All 3 modes enabled simultaneously by default
+        XCTAssertEqual(settings.enabledModes, [.video, .music, .saavan])
+
+        // Switch across Video -> Music -> साVAN and verify strict isolation
+        let track = MediaCatalogRepository.openLicenseTracks[0]
+        coordinator.playMusic(track: track, inQueue: [track])
+        XCTAssertEqual(coordinator.currentMode, .music)
+
+        coordinator.switchMode(to: .saavan)
+        XCTAssertEqual(coordinator.currentMode, .saavan)
+        XCTAssertFalse(coordinator.musicEngine.isPlaying)
+        XCTAssertFalse(coordinator.videoEngine.isPlaying)
+        XCTAssertFalse(coordinator.hasSimultaneousPlayback)
+
+        // Disabling current mode falls back cleanly; disabling final mode is prevented
+        XCTAssertTrue(settings.setModeEnabled(.saavan, enabled: false))
+        coordinator.enforceEnabledModeAfterVisibilityChange()
+        XCTAssertEqual(coordinator.currentMode, .video)
+        XCTAssertTrue(settings.setModeEnabled(.music, enabled: false))
+        XCTAssertFalse(settings.setModeEnabled(.video, enabled: false), "At least one mode must remain enabled")
+    }
+
+    func testVideoAutoPlayPreferencePersists() {
+        let settings1 = GlobalSettingsStore(defaults: defaults)
+        XCTAssertTrue(settings1.videoAutoPlayNext)
+        settings1.videoAutoPlayNext = false
+
+        let settings2 = GlobalSettingsStore(defaults: defaults)
+        XCTAssertFalse(settings2.videoAutoPlayNext)
+    }
+
+    func testSaavanAPIDecodingMatchesShnwazdevSchema() throws {
+        let json = """
+        {
+          "success": true,
+          "data": {
+            "total": 1,
+            "start": 0,
+            "results": [
+              {
+                "id": "csaAEio2",
+                "name": "Kesariya &amp; More",
+                "year": "2022",
+                "duration": 268,
+                "language": "hindi",
+                "hasLyrics": true,
+                "album": { "id": "alb99", "name": "Brahmastra" },
+                "artists": { "primary": [ { "id": "art1", "name": "Arijit Singh" } ] },
+                "image": [ { "quality": "500x500", "url": "https://cdn.example.com/500.jpg" } ],
+                "downloadUrl": [
+                  { "quality": "96kbps", "url": "https://cdn.example.com/96.mp4" },
+                  { "quality": "320kbps", "url": "https://cdn.example.com/320.mp4" }
+                ]
+              }
+            ]
+          }
+        }
+        """.data(using: .utf8)!
+
+        let highTracks = try SaavanAPIClient.decodePagedSongs(from: json, quality: .high320)
+        XCTAssertEqual(highTracks.count, 1)
+        XCTAssertEqual(highTracks[0].title, "Kesariya & More")
+        XCTAssertEqual(highTracks[0].artistName, "Arijit Singh")
+        XCTAssertEqual(highTracks[0].audioStreamURL.absoluteString, "https://cdn.example.com/320.mp4")
+
+        let saverTracks = try SaavanAPIClient.decodePagedSongs(from: json, quality: .dataSaver96)
+        XCTAssertEqual(saverTracks[0].audioStreamURL.absoluteString, "https://cdn.example.com/96.mp4")
     }
 }

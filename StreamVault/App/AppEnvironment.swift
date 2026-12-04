@@ -1,7 +1,10 @@
 import Foundation
 import SwiftData
+import SwiftUI
 
-/// Central dependency container injected across StreamVault via SwiftUI `.environment(...)`.
+/// Central dependency container injected across REy. via SwiftUI `.environment(...)`.
+/// Owns independent per-mode NavigationPaths and ModeSearchStates so returning from
+/// playback or switching modes never loses search results, scroll context, or navigation history.
 @MainActor
 @Observable
 public final class AppEnvironment {
@@ -13,9 +16,17 @@ public final class AppEnvironment {
     public let catalog: MediaCatalogRepository
     public let playback: PlaybackIsolationCoordinator
 
-    public var isSearchPresented: Bool = false
+    /// Independent native NavigationStack paths per mode (enables interactive iOS left-edge swipe back).
+    public var videoPath: [ModeRoute] = []
+    public var musicPath: [ModeRoute] = []
+    public var saavanPath: [ModeRoute] = []
+
+    /// Independent persistent Search state per mode (preserves query, results, filters, sort, and scroll).
+    public let videoSearchState = ModeSearchState(mode: .video)
+    public let musicSearchState = ModeSearchState(mode: .music)
+    public let saavanSearchState = ModeSearchState(mode: .saavan)
+
     public var isProfilePresented: Bool = false
-    public var activeChannelSheet: ChannelItem?
 
     public init(inMemory: Bool = false) {
         let theme = ThemeManager()
@@ -25,7 +36,6 @@ public final class AppEnvironment {
         do {
             container = try StreamVaultSchema.makeContainer(inMemory: inMemory)
         } catch {
-            // Fallback to in-memory container if on-disk storage is full or unavailable
             container = try! StreamVaultSchema.makeContainer(inMemory: true)
         }
         let store = ProfileDataStore(container: container)
@@ -46,9 +56,49 @@ public final class AppEnvironment {
         self.catalog = repo
         self.playback = coordinator
 
-        // Seed starter subscriptions per profile only if that profile has zero subscriptions yet
+        // Wire Video Mode Auto Play ON/OFF next-video provider
+        coordinator.nextVideoProvider = { [weak repo] finished in
+            repo?.nextVideo(after: finished)
+        }
+
         seedStarterSubscriptionsIfNeeded(for: accounts.activeProfile.id)
         restoreSavedPlaybackStateOnLaunch()
+    }
+
+    public func searchState(for mode: AppMode) -> ModeSearchState {
+        switch mode {
+        case .video: return videoSearchState
+        case .music: return musicSearchState
+        case .saavan: return saavanSearchState
+        }
+    }
+
+    public func pushRoute(_ route: ModeRoute, in mode: AppMode? = nil) {
+        let target = mode ?? playback.currentMode
+        switch target {
+        case .video:
+            if videoPath.last != route { videoPath.append(route) }
+        case .music:
+            if musicPath.last != route { musicPath.append(route) }
+        case .saavan:
+            if saavanPath.last != route { saavanPath.append(route) }
+        }
+    }
+
+    public func openSearch(in mode: AppMode? = nil) {
+        pushRoute(.search, in: mode)
+    }
+
+    public func openChannel(_ channel: ChannelItem, in mode: AppMode? = nil) {
+        pushRoute(.channel(channel), in: mode)
+    }
+
+    public func openAlbum(_ album: MusicAlbum, in mode: AppMode? = nil) {
+        pushRoute(.album(album), in: mode)
+    }
+
+    public func openPlaylist(_ playlist: MediaPlaylist, in mode: AppMode? = nil) {
+        pushRoute(.playlist(playlist), in: mode)
     }
 
     /// Restores the active profile's last saved playback item & timestamp after app termination
@@ -80,6 +130,7 @@ public final class AppEnvironment {
             }
         case .music:
             if let lastID = privacy.lastPlayedMusicTrackID,
+               !lastID.hasPrefix("saavan_"),
                let record = profileStore.fetchMusicHistory(for: profileID).first(where: { $0.trackID == lastID }),
                let artURL = URL(string: record.artworkURLString),
                let streamURL = URL(string: record.audioStreamURLString) {
@@ -100,6 +151,33 @@ public final class AppEnvironment {
                 playback.musicEngine.restorePausedTrack(
                     track,
                     inQueue: catalog.allKnownTracks,
+                    position: privacy.lastPlayedMusicPositionSeconds
+                )
+            }
+        case .saavan:
+            if let lastID = privacy.lastPlayedMusicTrackID,
+               lastID.hasPrefix("saavan_"),
+               let record = profileStore.fetchMusicHistory(for: profileID).first(where: { $0.trackID == lastID }),
+               let artURL = URL(string: record.artworkURLString),
+               let streamURL = URL(string: record.audioStreamURLString) {
+                let track = MusicTrack(
+                    id: record.trackID,
+                    title: record.title,
+                    artistName: record.artistName,
+                    artistID: record.artistID,
+                    albumTitle: record.albumTitle,
+                    albumID: record.albumID,
+                    artworkURL: artURL,
+                    audioStreamURL: streamURL,
+                    durationSeconds: record.durationSeconds,
+                    genre: .trending,
+                    releaseYear: record.releaseYear,
+                    lyrics: record.lyrics,
+                    sourceAttribution: "साVAN"
+                )
+                playback.saavanEngine.restorePausedTrack(
+                    track,
+                    inQueue: [track],
                     position: privacy.lastPlayedMusicPositionSeconds
                 )
             }
@@ -128,6 +206,8 @@ public final class AppEnvironment {
             await catalog.loadVideoHomeIfNeeded(accessToken: token)
         case .music:
             await catalog.loadMusicHomeIfNeeded(accessToken: token)
+        case .saavan:
+            await catalog.loadSaavanHomeIfNeeded()
         }
     }
 }

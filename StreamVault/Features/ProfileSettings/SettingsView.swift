@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Comprehensive Settings interface organized into:
 /// Appearance, Playback, Video Quality, History, Privacy, and Accounts & API.
@@ -12,6 +13,9 @@ public struct SettingsView: View {
     @State private var confirmClearGuestData: Bool = false
     @State private var cacheClearedNotice: Bool = false
     @State private var cacheSizeText: String = "Calculating…"
+    @State private var saavanStatusText: String?
+    @State private var isTestingSaavan: Bool = false
+    @State private var appIconNotice: String?
 
     public init() {}
 
@@ -22,7 +26,47 @@ public struct SettingsView: View {
         let privacy = env.profileStore.privacyState(for: profile.id)
 
         List {
-            // 1. Appearance
+            // 1. Mode Visibility (Independent ON/OFF switches for Video, Music, साVAN)
+            Section {
+                Toggle("Video Mode", isOn: Binding(
+                    get: { settings.isVideoModeEnabled },
+                    set: { enabled in
+                        if settings.setModeEnabled(.video, enabled: enabled) {
+                            env.playback.enforceEnabledModeAfterVisibilityChange()
+                        }
+                    }
+                ))
+                .tint(palette.accent)
+                .listRowBackground(palette.card)
+
+                Toggle("Music Mode (Audius)", isOn: Binding(
+                    get: { settings.isMusicModeEnabled },
+                    set: { enabled in
+                        if settings.setModeEnabled(.music, enabled: enabled) {
+                            env.playback.enforceEnabledModeAfterVisibilityChange()
+                        }
+                    }
+                ))
+                .tint(palette.accent)
+                .listRowBackground(palette.card)
+
+                Toggle("साVAN Mode (Audio-Only)", isOn: Binding(
+                    get: { settings.isSaavanModeEnabled },
+                    set: { enabled in
+                        if settings.setModeEnabled(.saavan, enabled: enabled) {
+                            env.playback.enforceEnabledModeAfterVisibilityChange()
+                        }
+                    }
+                ))
+                .tint(palette.accent)
+                .listRowBackground(palette.card)
+            } header: {
+                Text("Mode Visibility")
+            } footer: {
+                Text("Enable any combination of Video, Music, and साVAN modes simultaneously. Enabled modes appear in the Home mode switcher; disabled modes are hidden. At least one mode stays active.")
+            }
+
+            // 2. Appearance & App Icon
             Section("Appearance") {
                 NavigationLink {
                     ThemeSettingsDetailView()
@@ -37,10 +81,42 @@ public struct SettingsView: View {
                     }
                 }
                 .listRowBackground(palette.card)
+
+                if UIApplication.shared.supportsAlternateIcons {
+                    HStack {
+                        Label("Home Screen Icon", systemImage: "app.badge")
+                        Spacer()
+                        Menu(UIApplication.shared.alternateIconName == "SaavanAppIcon" ? "साVAN" : "REy.") {
+                            Button("REy. (Deep Purple Glitch)") {
+                                UIApplication.shared.setAlternateIconName(nil) { err in
+                                    Task { @MainActor in appIconNotice = err == nil ? "Switched to REy." : err?.localizedDescription }
+                                }
+                            }
+                            Button("साVAN (Mint Green Glitch)") {
+                                UIApplication.shared.setAlternateIconName("SaavanAppIcon") { err in
+                                    Task { @MainActor in appIconNotice = err == nil ? "Switched to साVAN" : err?.localizedDescription }
+                                }
+                            }
+                        }
+                        .foregroundStyle(palette.accent)
+                    }
+                    .listRowBackground(palette.card)
+                }
+
+                if let appIconNotice {
+                    Text(appIconNotice)
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .listRowBackground(palette.card)
+                }
             }
 
-            // 2. Playback
+            // 3. Playback
             Section("Playback") {
+                Toggle("Video Auto Play Next", isOn: $settings.videoAutoPlayNext)
+                    .tint(palette.accent)
+                    .listRowBackground(palette.card)
+
                 Picker("Default Video Speed", selection: $settings.defaultPlaybackSpeed) {
                     ForEach(GlobalSettingsStore.supportedPlaybackSpeeds, id: \.self) { rate in
                         Text(rate == 1.0 ? "1x (Normal)" : String(format: "%.2gx", rate)).tag(rate)
@@ -69,9 +145,12 @@ public struct SettingsView: View {
                     .tint(palette.accent)
                     .listRowBackground(palette.card)
 
-                Picker("Music Audio Quality", selection: Binding(
+                Picker("Music & साVAN Audio Quality", selection: Binding(
                     get: { settings.audioQualityPreference },
-                    set: { env.playback.musicEngine.setAudioQuality($0) }
+                    set: {
+                        env.playback.musicEngine.setAudioQuality($0)
+                        env.playback.saavanEngine.setAudioQuality($0)
+                    }
                 )) {
                     ForEach(AudioQualityPreference.allCases) { option in
                         Text(option.title).tag(option)
@@ -244,6 +323,38 @@ public struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.footnote.monospaced())
+                }
+                .listRowBackground(palette.card)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("साVAN API Endpoint (Unofficial shnwazdev-jiosaavn-api)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    TextField("https://jio.shnwaz.dev", text: $settings.saavanAPIBaseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.footnote.monospaced())
+                    HStack {
+                        Button {
+                            Task {
+                                isTestingSaavan = true
+                                let ok = await env.catalog.saavanClient.checkHealth(baseURL: settings.saavanAPIBaseURL)
+                                saavanStatusText = ok ? "Connected ✓" : "Unreachable (check URL or host)"
+                                isTestingSaavan = false
+                            }
+                        } label: {
+                            Text(isTestingSaavan ? "Checking…" : "Test साVAN Endpoint")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                        }
+                        Spacer()
+                        if let saavanStatusText {
+                            Text(saavanStatusText)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(saavanStatusText.contains("✓") ? palette.success : palette.warning)
+                        }
+                    }
                 }
                 .listRowBackground(palette.card)
             } header: {

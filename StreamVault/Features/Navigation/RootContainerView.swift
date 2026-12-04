@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Root adaptive iOS shell hosting the two completely isolated operating modes
-/// (Video Mode & Music Mode) with exactly four bottom navigation destinations.
+/// Root adaptive iOS shell hosting THREE independent NavigationStacks (Video, Music, साVAN)
+/// so each mode preserves its own native navigation history, search results, scroll context,
+/// and Apple left-edge interactive swipe-back gestures without ever redirecting to Home.
 public struct RootContainerView: View {
     @Environment(\.svPalette) private var palette
     @Environment(AppEnvironment.self) private var env
@@ -13,34 +14,24 @@ public struct RootContainerView: View {
         @Bindable var playback = env.playback
 
         VStack(spacing: 0) {
-            StreamVaultTopBar()
-
-            if !env.networkMonitor.isConnected {
-                OfflineStatusBanner()
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-            }
-
-            if playback.currentMode == .video, let restoredMsg = playback.restoredVideoBannerMessage {
-                restoredVideoBanner(message: restoredMsg)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-            }
-
-            // Strictly isolated content area per mode
+            // Keep each mode's NavigationStack mounted with its own preserved NavigationPath
             ZStack(alignment: .bottom) {
-                Group {
-                    if playback.currentMode == .video {
-                        videoModeContent(tab: playback.selectedTab)
-                            .transition(.opacity.animation(.easeInOut(duration: 0.2)))
-                    } else {
-                        musicModeContent(tab: playback.selectedTab)
-                            .transition(.opacity.animation(.easeInOut(duration: 0.2)))
+                switch playback.currentMode {
+                case .video:
+                    modeNavigationHost(mode: .video, path: $appEnv.videoPath) {
+                        videoModeRoot(tab: playback.videoTab)
+                    }
+                case .music:
+                    modeNavigationHost(mode: .music, path: $appEnv.musicPath) {
+                        musicModeRoot(tab: playback.musicTab)
+                    }
+                case .saavan:
+                    modeNavigationHost(mode: .saavan, path: $appEnv.saavanPath) {
+                        saavanModeRoot(tab: playback.saavanTab)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Mode-specific floating mini-player (strictly never cross-mode)
+                // Mode-isolated floating mini-player (strictly never cross-mode)
                 if playback.currentMode == .video,
                    playback.videoEngine.currentVideo != nil,
                    !playback.isVideoPlayerPresented {
@@ -54,13 +45,22 @@ public struct RootContainerView: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 8)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if playback.currentMode == .saavan,
+                          playback.saavanEngine.currentTrack != nil {
+                    SaavanMiniPlayerBar()
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
 
             // Strictly 4 bottom navigation destinations: Home, Explore, Subscriptions, Library
             StreamVaultBottomTabBar(
                 mode: playback.currentMode,
-                selectedTab: $playback.selectedTab
+                selectedTab: Binding(
+                    get: { playback.selectedTab },
+                    set: { playback.selectedTab = $0 }
+                )
             )
         }
         .background(palette.canvas.ignoresSafeArea())
@@ -81,45 +81,95 @@ public struct RootContainerView: View {
                 .environment(\.svPalette, palette)
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $appEnv.isSearchPresented) {
-            UnifiedSearchView()
+        .sheet(isPresented: Binding(
+            get: { playback.currentMode == .saavan && playback.saavanEngine.isFullPlayerPresented },
+            set: { playback.saavanEngine.isFullPlayerPresented = $0 }
+        )) {
+            SaavanFullPlayerView()
                 .environment(\.svPalette, palette)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $appEnv.isProfilePresented) {
             ProfileSheetView()
                 .environment(\.svPalette, palette)
+                .presentationDragIndicator(.visible)
         }
-        .sheet(item: $appEnv.activeChannelSheet) { channel in
-            ChannelDetailView(channel: channel, mode: playback.currentMode)
-                .environment(\.svPalette, palette)
+    }
+
+    /// Wraps each mode in a native NavigationStack with interactive left-edge back swipe
+    /// and route destinations (Search, Channel/Artist, Album, Playlist).
+    private func modeNavigationHost<Content: View>(
+        mode: AppMode,
+        path: Binding<[ModeRoute]>,
+        @ViewBuilder root: () -> Content
+    ) -> some View {
+        NavigationStack(path: path) {
+            VStack(spacing: 0) {
+                StreamVaultTopBar()
+
+                if !env.networkMonitor.isConnected {
+                    OfflineStatusBanner()
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                }
+
+                if mode == .video, let restoredMsg = env.playback.restoredVideoBannerMessage {
+                    restoredVideoBanner(message: restoredMsg)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                }
+
+                root()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(palette.canvas.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: ModeRoute.self) { route in
+                switch route {
+                case .search:
+                    UnifiedSearchView(mode: mode)
+                        .environment(\.svPalette, palette)
+                case .channel(let channel):
+                    ChannelDetailView(channel: channel, mode: mode)
+                        .environment(\.svPalette, palette)
+                case .album(let album):
+                    AlbumDetailView(album: album, mode: mode)
+                        .environment(\.svPalette, palette)
+                case .playlist(let playlist):
+                    PlaylistDetailView(playlist: playlist, mode: mode)
+                        .environment(\.svPalette, palette)
+                }
+            }
         }
     }
 
     @ViewBuilder
-    private func videoModeContent(tab: AppTab) -> some View {
+    private func videoModeRoot(tab: AppTab) -> some View {
         switch tab {
-        case .home:
-            VideoHomeView()
-        case .explore:
-            VideoExploreView()
-        case .subscriptions:
-            VideoSubscriptionsView()
-        case .library:
-            VideoLibraryView()
+        case .home: VideoHomeView()
+        case .explore: VideoExploreView()
+        case .subscriptions: VideoSubscriptionsView()
+        case .library: VideoLibraryView()
         }
     }
 
     @ViewBuilder
-    private func musicModeContent(tab: AppTab) -> some View {
+    private func musicModeRoot(tab: AppTab) -> some View {
         switch tab {
-        case .home:
-            MusicHomeView()
-        case .explore:
-            MusicExploreView()
-        case .subscriptions:
-            MusicSubscriptionsView()
-        case .library:
-            MusicLibraryView()
+        case .home: MusicHomeView()
+        case .explore: MusicExploreView()
+        case .subscriptions: MusicSubscriptionsView()
+        case .library: MusicLibraryView()
+        }
+    }
+
+    @ViewBuilder
+    private func saavanModeRoot(tab: AppTab) -> some View {
+        switch tab {
+        case .home: SaavanHomeView()
+        case .explore: SaavanExploreView()
+        case .subscriptions: SaavanSubscriptionsView()
+        case .library: SaavanLibraryView()
         }
     }
 
@@ -165,7 +215,7 @@ public struct RootContainerView: View {
     }
 }
 
-/// Custom native-feeling 4-destination bottom navigation bar with safe-area padding for iPhone 18 Pro Max.
+/// Custom native-feeling 4-destination bottom navigation bar with safe-area padding for iPhone.
 private struct StreamVaultBottomTabBar: View {
     @Environment(\.svPalette) private var palette
     let mode: AppMode

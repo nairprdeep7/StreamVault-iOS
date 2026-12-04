@@ -18,7 +18,7 @@ public struct MusicHomeView: View {
             LazyVStack(alignment: .leading, spacing: 24) {
                 // Audio-only search bar
                 Button {
-                    env.isSearchPresented = true
+                    env.openSearch(in: .music)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
@@ -178,7 +178,7 @@ public struct MusicHomeView: View {
                                     channel: artist,
                                     isSubscribed: env.profileStore.isSubscribed(channelID: artist.id, for: profileID)
                                 ) {
-                                    env.activeChannelSheet = artist
+                                    env.openChannel(artist, in: .music)
                                 }
                             }
                         }

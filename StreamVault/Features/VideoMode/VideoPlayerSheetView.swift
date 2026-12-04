@@ -22,6 +22,7 @@ public struct VideoPlayerSheetView: View {
     @State private var gestureFeedbackText: String?
     @State private var seekIndicatorDelta: Int?
     @State private var screenBrightness: CGFloat = UIScreen.main.brightness
+    @State private var edgeSwipeOffset: CGFloat = 0
 
     public init() {}
 
@@ -132,6 +133,36 @@ public struct VideoPlayerSheetView: View {
                 }
             }
             .background(palette.canvas.ignoresSafeArea())
+            .offset(x: edgeSwipeOffset)
+            .overlay(alignment: .leading) {
+                // Non-intrusive Apple-style left-edge interactive swipe-back strip
+                // Returns directly to Search Results or previous screen without touching scrolls/sliders
+                if !isLandscape {
+                    Color.clear
+                        .frame(width: 22)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 12)
+                                .onChanged { value in
+                                    if value.translation.width > 0 && abs(value.translation.width) > abs(value.translation.height) {
+                                        edgeSwipeOffset = value.translation.width * 0.65
+                                    }
+                                }
+                                .onEnded { value in
+                                    if value.translation.width > 90 || value.predictedEndTranslation.width > 160 {
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            edgeSwipeOffset = 0
+                                            env.playback.isVideoPlayerPresented = false
+                                        }
+                                    } else {
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                            edgeSwipeOffset = 0
+                                        }
+                                    }
+                                }
+                        )
+                }
+            }
         }
         .statusBarHidden(isLandscapeFullScreen)
         .sheet(isPresented: $showQualitySheet) {
@@ -485,9 +516,28 @@ public struct VideoPlayerSheetView: View {
                 .background(palette.card)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                // Quick action pills (Quality, Speed, Captions, Add to Playlist, Switch to Music Mode)
+                // Quick action pills (Auto Play ON/OFF, Quality, Speed, Captions, Playlist, Mode Switch)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
+                        Button {
+                            env.settings.videoAutoPlayNext.toggle()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: env.settings.videoAutoPlayNext ? "play.circle.fill" : "stop.circle")
+                                    .font(.caption.weight(.semibold))
+                                Text(env.settings.videoAutoPlayNext ? "Auto Play: ON" : "Auto Play: OFF")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(env.settings.videoAutoPlayNext ? .white : palette.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(env.settings.videoAutoPlayNext ? palette.accent : palette.card)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(env.settings.videoAutoPlayNext ? palette.accent : palette.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .sensoryFeedback(.selection, trigger: env.settings.videoAutoPlayNext)
+
                         if video.sourceKind == .nativeAuthorisedHLS {
                             actionChip(icon: "sparkles.tv", title: "Quality: \(qualityBadgeText(engine: engine))") {
                                 showQualitySheet = true
@@ -502,8 +552,15 @@ public struct VideoPlayerSheetView: View {
                         actionChip(icon: "text.badge.plus", title: "Save to Playlist") {
                             showPlaylistPicker = true
                         }
-                        actionChip(icon: "music.note", title: "Switch to Music Mode") {
-                            env.playback.switchToMusicMode()
+                        if env.settings.isModeEnabled(.music) {
+                            actionChip(icon: "music.note", title: "Switch to Music") {
+                                env.playback.switchMode(to: .music)
+                            }
+                        }
+                        if env.settings.isModeEnabled(.saavan) {
+                            actionChip(icon: "sparkles", title: "Switch to साVAN") {
+                                env.playback.switchMode(to: .saavan)
+                            }
                         }
                     }
                 }

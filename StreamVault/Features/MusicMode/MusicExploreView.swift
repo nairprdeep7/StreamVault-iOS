@@ -19,7 +19,7 @@ public struct MusicExploreView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 Button {
-                    env.isSearchPresented = true
+                    env.openSearch(in: .music)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")

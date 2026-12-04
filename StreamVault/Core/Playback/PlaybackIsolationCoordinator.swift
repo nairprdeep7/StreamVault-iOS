@@ -1,28 +1,56 @@
 import Foundation
 
-/// Single authority enforcing strict playback isolation between Video Mode and Music Mode.
+/// Single authority enforcing strict playback isolation across ALL THREE independent modes:
+/// 1. Video Mode (`videoEngine`)
+/// 2. Music Mode (`musicEngine`)
+/// 3. साVAN Mode (`saavanEngine`)
+///
 /// Invariants:
-/// 1. Video Mode and Music Mode NEVER play simultaneously.
-/// 2. Switching Video → Music immediately stops video, releases its session, saves position,
-///    and NEVER carries over video audio into Music Mode.
-/// 3. Switching Music → Video immediately stops audio, clears Lock Screen/Now Playing,
-///    and restores the previous video's saved playback position.
-/// 4. Remembers the last selected mode across app restarts.
+/// - Never allows two modes to play audio or video simultaneously.
+/// - Switching modes immediately stops all other modes' playback, releases their sessions,
+///   and opens the newly selected mode with its own preserved navigation & tab context.
+/// - Enforces Video Mode Auto Play ON/OFF preference consistently.
 @MainActor
 @Observable
 public final class PlaybackIsolationCoordinator {
     public private(set) var currentMode: AppMode
-    public var selectedTab: AppTab = .home
+
+    /// Independent bottom-tab memory per mode so switching modes preserves each mode's location.
+    public var videoTab: AppTab = .home
+    public var musicTab: AppTab = .home
+    public var saavanTab: AppTab = .home
+
+    public var selectedTab: AppTab {
+        get {
+            switch currentMode {
+            case .video: return videoTab
+            case .music: return musicTab
+            case .saavan: return saavanTab
+            }
+        }
+        set {
+            switch currentMode {
+            case .video: videoTab = newValue
+            case .music: musicTab = newValue
+            case .saavan: saavanTab = newValue
+            }
+        }
+    }
 
     /// Presentation state for the Video Player sheet (Video Mode only).
     public var isVideoPlayerPresented: Bool = false
 
     /// Saved video context used to restore exact playback position when returning to Video Mode.
-    public private(set) var savedVideoBeforeMusicSwitch: (video: VideoItem, position: TimeInterval)?
+    public private(set) var savedVideoBeforeModeSwitch: (video: VideoItem, position: TimeInterval)?
     public private(set) var restoredVideoBannerMessage: String?
+
+    /// Up-next provider wired by AppEnvironment to power Video Mode Auto Play ON/OFF.
+    public var nextVideoProvider: ((VideoItem) -> VideoItem?)?
 
     public let videoEngine: VideoPlayerEngine
     public let musicEngine: MusicAudioEngine
+    public let saavanEngine: MusicAudioEngine
+
     private let settings: GlobalSettingsStore
     private let profileStore: ProfileDataStore
     private let accountManager: AccountManager
@@ -36,14 +64,18 @@ public final class PlaybackIsolationCoordinator {
         self.settings = settings
         self.profileStore = profileStore
         self.accountManager = accountManager
-        self.currentMode = settings.lastActiveMode
+        let initialMode = settings.isModeEnabled(settings.lastActiveMode)
+            ? settings.lastActiveMode
+            : (settings.enabledModes.first ?? .video)
+        self.currentMode = initialMode
         self.videoEngine = VideoPlayerEngine(settings: settings, networkMonitor: networkMonitor)
         self.musicEngine = MusicAudioEngine(settings: settings)
+        self.saavanEngine = MusicAudioEngine(settings: settings)
 
-        wirePositionPersistence()
+        wireCallbacks()
     }
 
-    private func wirePositionPersistence() {
+    private func wireCallbacks() {
         videoEngine.onPositionChanged = { [weak self] video, seconds in
             guard let self else { return }
             self.profileStore.recordVideoWatch(
@@ -51,6 +83,13 @@ public final class PlaybackIsolationCoordinator {
                 positionSeconds: seconds,
                 for: self.accountManager.activeProfile.id
             )
+        }
+
+        videoEngine.onVideoEnded = { [weak self] finishedVideo in
+            guard let self, self.currentMode == .video, self.settings.videoAutoPlayNext else { return }
+            if let nextVideo = self.nextVideoProvider?(finishedVideo) {
+                self.playVideo(nextVideo, fromSavedPosition: false)
+            }
         }
 
         musicEngine.onTrackPositionChanged = { [weak self] track, seconds in
@@ -61,79 +100,117 @@ public final class PlaybackIsolationCoordinator {
                 for: self.accountManager.activeProfile.id
             )
         }
+
+        saavanEngine.onTrackPositionChanged = { [weak self] track, seconds in
+            guard let self else { return }
+            self.profileStore.recordMusicPlay(
+                track: track,
+                positionSeconds: seconds,
+                for: self.accountManager.activeProfile.id
+            )
+        }
     }
 
-    /// Toggles between Video Mode and Music Mode when the user taps the top-left brand logo.
-    public func toggleMode() {
+    /// Returns the audio engine belonging strictly to the currently active audio mode.
+    public var activeAudioEngine: MusicAudioEngine? {
         switch currentMode {
-        case .video:
-            switchToMusicMode()
-        case .music:
-            switchToVideoMode()
+        case .video: return nil
+        case .music: return musicEngine
+        case .saavan: return saavanEngine
         }
     }
 
-    /// Video → Music strict transition.
-    public func switchToMusicMode() {
-        guard currentMode != .music else { return }
-
-        // 1. Stop currently playing video immediately, save position, release session
-        if let saved = videoEngine.stopAndKeepVideoReferenceForRestore() {
-            savedVideoBeforeMusicSwitch = saved
+    /// Cycles to the next enabled mode (used when tapping the compact mode logo).
+    public func toggleMode() {
+        let enabled = settings.enabledModes
+        guard enabled.count > 1 else { return }
+        if let idx = enabled.firstIndex(of: currentMode) {
+            let next = enabled[(idx + 1) % enabled.count]
+            switchMode(to: next)
+        } else if let first = enabled.first {
+            switchMode(to: first)
         }
+    }
+
+    /// Strict 3-mode transition: immediately stops ALL other modes before activating target.
+    public func switchMode(to target: AppMode) {
+        guard settings.isModeEnabled(target) else { return }
+        guard target != currentMode else { return }
+
+        // Save Video context if leaving Video Mode
+        if currentMode == .video, let saved = videoEngine.stopAndKeepVideoReferenceForRestore() {
+            savedVideoBeforeModeSwitch = saved
+        }
+
+        // Stop ALL playback engines strictly to guarantee zero simultaneous playback
         isVideoPlayerPresented = false
         restoredVideoBannerMessage = nil
-
-        // 2. Ensure zero video playback remains active
         videoEngine.teardownImmediately()
-
-        // 3. Switch mode & persist across restart (never auto-continue previous video's audio)
-        currentMode = .music
-        settings.lastActiveMode = .music
-    }
-
-    /// Music → Video strict transition.
-    public func switchToVideoMode() {
-        guard currentMode != .video else { return }
-
-        // 1. Stop music playback immediately and release audio session / Now Playing
         musicEngine.teardownImmediately()
+        saavanEngine.teardownImmediately()
 
-        // 2. Switch mode & persist across restart
-        currentMode = .video
-        settings.lastActiveMode = .video
+        currentMode = target
+        settings.lastActiveMode = target
 
-        // 3. Restore previous video's saved playback position without creating duplicate sessions
-        if let saved = savedVideoBeforeMusicSwitch {
+        // Restore saved video position when returning to Video Mode
+        if target == .video, let saved = savedVideoBeforeModeSwitch {
             videoEngine.load(video: saved.video, startPosition: saved.position, autoPlay: false)
             restoredVideoBannerMessage = "Restored \"\(saved.video.title)\" at \(MediaTimeFormatter.format(seconds: saved.position))"
+        }
+    }
+
+    public func switchToMusicMode() {
+        switchMode(to: .music)
+    }
+
+    public func switchToVideoMode() {
+        switchMode(to: .video)
+    }
+
+    public func switchToSaavanMode() {
+        switchMode(to: .saavan)
+    }
+
+    /// Ensures the active mode remains valid if the user disables it in Settings → Mode Visibility.
+    public func enforceEnabledModeAfterVisibilityChange() {
+        if !settings.isModeEnabled(currentMode), let fallback = settings.enabledModes.first {
+            switchMode(to: fallback)
         }
     }
 
     /// Starts video playback (allowed ONLY in Video Mode).
     public func playVideo(_ video: VideoItem, fromSavedPosition: Bool = true) {
         if currentMode != .video {
-            switchToVideoMode()
+            if settings.isModeEnabled(.video) {
+                switchMode(to: .video)
+            } else {
+                return
+            }
         }
         // Defensive isolation check
         musicEngine.teardownImmediately()
+        saavanEngine.teardownImmediately()
 
         let startAt = fromSavedPosition
             ? profileStore.savedVideoPosition(videoID: video.id, for: accountManager.activeProfile.id)
             : 0
         restoredVideoBannerMessage = nil
         videoEngine.load(video: video, startPosition: startAt, autoPlay: true)
-        savedVideoBeforeMusicSwitch = (video, startAt)
+        savedVideoBeforeModeSwitch = (video, startAt)
         isVideoPlayerPresented = true
     }
 
-    /// Starts audio-only music playback (allowed ONLY in Music Mode).
+    /// Starts audio-only playback in Music Mode (Audius).
     public func playMusic(track: MusicTrack, inQueue queue: [MusicTrack]? = nil, resumeSavedPosition: Bool = false) {
         if currentMode != .music {
-            switchToMusicMode()
+            if settings.isModeEnabled(.music) {
+                switchMode(to: .music)
+            } else {
+                return
+            }
         }
-        // Defensive isolation check: Music Mode must NEVER have an active video engine
         videoEngine.teardownImmediately()
+        saavanEngine.teardownImmediately()
         isVideoPlayerPresented = false
 
         let startAt = resumeSavedPosition
@@ -142,14 +219,34 @@ public final class PlaybackIsolationCoordinator {
         musicEngine.play(track: track, inQueue: queue, startPosition: startAt)
     }
 
+    /// Starts audio-only playback in साVAN Mode (completely isolated from Video & Music engines).
+    public func playSaavan(track: MusicTrack, inQueue queue: [MusicTrack]? = nil, resumeSavedPosition: Bool = false) {
+        if currentMode != .saavan {
+            if settings.isModeEnabled(.saavan) {
+                switchMode(to: .saavan)
+            } else {
+                return
+            }
+        }
+        videoEngine.teardownImmediately()
+        musicEngine.teardownImmediately()
+        isVideoPlayerPresented = false
+
+        let startAt = resumeSavedPosition
+            ? profileStore.savedMusicPosition(trackID: track.id, for: accountManager.activeProfile.id)
+            : 0
+        saavanEngine.play(track: track, inQueue: queue, startPosition: startAt)
+    }
+
     /// Cleanly isolates playback when switching between Primary, Secondary, and Guest profiles.
     public func switchAccount(to newProfile: AccountProfile) {
         guard newProfile.id != accountManager.activeProfile.id else { return }
 
         videoEngine.teardownImmediately()
         musicEngine.teardownImmediately()
+        saavanEngine.teardownImmediately()
         isVideoPlayerPresented = false
-        savedVideoBeforeMusicSwitch = nil
+        savedVideoBeforeModeSwitch = nil
         restoredVideoBannerMessage = nil
 
         accountManager.switchProfile(to: newProfile)
@@ -159,8 +256,11 @@ public final class PlaybackIsolationCoordinator {
         restoredVideoBannerMessage = nil
     }
 
-    /// Diagnostic invariant helper verified by automated tests.
+    /// Diagnostic invariant helper verified by automated tests: at most ONE mode may ever play.
     public var hasSimultaneousPlayback: Bool {
-        videoEngine.isPlaying && musicEngine.isPlaying
+        let activeCount = [videoEngine.isPlaying, musicEngine.isPlaying, saavanEngine.isPlaying]
+            .filter { $0 }
+            .count
+        return activeCount > 1
     }
 }

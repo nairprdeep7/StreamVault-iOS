@@ -18,6 +18,16 @@ public final class MediaCatalogRepository {
     public private(set) var musicPlaylists: [MediaPlaylist] = []
     public private(set) var musicChannels: [ChannelItem] = []
 
+    // साVAN Mode live catalog state (never fabricated; populated solely from API responses)
+    public private(set) var saavanTrendingSongs: [MusicTrack] = []
+    public private(set) var saavanTrendingAlbums: [MusicAlbum] = []
+    public private(set) var saavanTrendingArtists: [ChannelItem] = []
+    public private(set) var saavanTrendingPlaylists: [MediaPlaylist] = []
+    public private(set) var saavanRecommendedSongs: [MusicTrack] = []
+    public private(set) var isLoadingSaavanFeed: Bool = false
+    public private(set) var saavanFeedError: String?
+    public private(set) var isSaavanEndpointHealthy: Bool?
+
     public private(set) var isLoadingVideoFeed: Bool = false
     public private(set) var isLoadingMusicFeed: Bool = false
     public private(set) var videoFeedError: String?
@@ -25,10 +35,13 @@ public final class MediaCatalogRepository {
 
     private let youTubeClient = YouTubeDataAPIClient()
     private let musicClient = AuthorisedMusicAPIClient()
+    public let saavanClient = SaavanAPIClient()
     private let settings: GlobalSettingsStore
 
     private var lastVideoRefresh: Date?
     private var lastMusicRefresh: Date?
+    private var lastSaavanRefresh: Date?
+    private var lastSaavanLanguage: SaavanLanguage?
     private let cacheTTL: TimeInterval = 300 // 5 minutes
 
     public init(settings: GlobalSettingsStore) {
@@ -135,6 +148,120 @@ public final class MediaCatalogRepository {
             }
         }
         self.lastMusicRefresh = .now
+    }
+
+    // MARK: - साVAN Live Catalog (Unofficial shnwazdev-jiosaavn-api, Zero Fabrication)
+
+    public func loadSaavanHomeIfNeeded(language: SaavanLanguage? = nil, force: Bool = false) async {
+        let targetLang = language ?? settings.saavanLanguage
+        if !force,
+           lastSaavanLanguage == targetLang,
+           let last = lastSaavanRefresh,
+           Date().timeIntervalSince(last) < cacheTTL,
+           !saavanTrendingSongs.isEmpty {
+            return
+        }
+
+        isLoadingSaavanFeed = true
+        saavanFeedError = nil
+        defer { isLoadingSaavanFeed = false }
+
+        let baseURL = settings.saavanAPIBaseURL
+        let quality = settings.audioQualityPreference
+
+        do {
+            if targetLang == .all {
+                async let songsTask = saavanClient.fetchTrendingSongs(limit: 20, quality: quality, baseURL: baseURL)
+                async let albumsTask = saavanClient.fetchTrendingAlbums(limit: 12, baseURL: baseURL)
+                async let artistsTask = saavanClient.fetchTrendingArtists(limit: 12, baseURL: baseURL)
+                async let playlistsTask = saavanClient.fetchTrendingPlaylists(limit: 12, baseURL: baseURL)
+
+                let songs = try await songsTask
+                let albums = (try? await albumsTask) ?? []
+                let artists = (try? await artistsTask) ?? []
+                let playlists = (try? await playlistsTask) ?? []
+
+                self.saavanTrendingSongs = songs
+                self.saavanTrendingAlbums = albums
+                self.saavanTrendingArtists = artists
+                self.saavanTrendingPlaylists = playlists
+                if let firstID = songs.first?.id {
+                    self.saavanRecommendedSongs = (try? await saavanClient.fetchRecommendations(forSongID: firstID, limit: 12, quality: quality, baseURL: baseURL)) ?? []
+                }
+            } else {
+                let query = targetLang.discoveryQuery
+                async let songsTask = saavanClient.searchSongs(query: query, limit: 20, quality: quality, baseURL: baseURL)
+                async let albumsTask = saavanClient.searchAlbums(query: query, limit: 10, baseURL: baseURL)
+                async let artistsTask = saavanClient.searchArtists(query: query, limit: 10, baseURL: baseURL)
+                async let playlistsTask = saavanClient.searchPlaylists(query: query, limit: 10, baseURL: baseURL)
+
+                let songs = try await songsTask
+                self.saavanTrendingSongs = songs
+                self.saavanTrendingAlbums = (try? await albumsTask) ?? []
+                self.saavanTrendingArtists = (try? await artistsTask) ?? []
+                self.saavanTrendingPlaylists = (try? await playlistsTask) ?? []
+                if let firstID = songs.first?.id {
+                    self.saavanRecommendedSongs = (try? await saavanClient.fetchRecommendations(forSongID: firstID, limit: 12, quality: quality, baseURL: baseURL)) ?? []
+                }
+            }
+            self.isSaavanEndpointHealthy = true
+            self.lastSaavanLanguage = targetLang
+            self.lastSaavanRefresh = .now
+        } catch {
+            self.isSaavanEndpointHealthy = false
+            self.saavanFeedError = error.localizedDescription
+            self.saavanTrendingSongs = []
+            self.saavanTrendingAlbums = []
+            self.saavanTrendingArtists = []
+            self.saavanTrendingPlaylists = []
+            self.saavanRecommendedSongs = []
+        }
+    }
+
+    public func searchSaavanMode(
+        query: String,
+        filter: MusicSearchFilter,
+        sort: SearchSortOption
+    ) async throws -> (tracks: [MusicTrack], artists: [ChannelItem], albums: [MusicAlbum], playlists: [MediaPlaylist]) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ([], [], [], []) }
+
+        let baseURL = settings.saavanAPIBaseURL
+        let quality = settings.audioQualityPreference
+
+        var songs: [MusicTrack] = []
+        var artists: [ChannelItem] = []
+        var albums: [MusicAlbum] = []
+        var playlists: [MediaPlaylist] = []
+
+        if filter == .all || filter == .songs {
+            songs = try await saavanClient.searchSongs(query: trimmed, limit: 30, quality: quality, baseURL: baseURL)
+        }
+        if filter == .all || filter == .artists {
+            artists = (try? await saavanClient.searchArtists(query: trimmed, limit: 15, baseURL: baseURL)) ?? []
+        }
+        if filter == .all || filter == .albums {
+            albums = (try? await saavanClient.searchAlbums(query: trimmed, limit: 15, baseURL: baseURL)) ?? []
+        }
+        if filter == .all || filter == .playlists {
+            playlists = (try? await saavanClient.searchPlaylists(query: trimmed, limit: 15, baseURL: baseURL)) ?? []
+        }
+
+        switch sort {
+        case .relevance: break
+        case .newest: songs.sort { $0.releaseYear > $1.releaseYear }
+        case .duration: songs.sort { $0.durationSeconds > $1.durationSeconds }
+        }
+
+        return (songs, artists, albums, playlists)
+    }
+
+    public func nextVideo(after current: VideoItem) -> VideoItem? {
+        let all = allKnownVideos
+        guard let idx = all.firstIndex(where: { $0.id == current.id }), idx + 1 < all.count else {
+            return all.first(where: { $0.id != current.id })
+        }
+        return all[idx + 1]
     }
 
     // MARK: - Search (Mode-Specific)
@@ -279,6 +406,11 @@ public final class MediaCatalogRepository {
                 + videoChannels.map(\.name)
                 + VideoCategory.allCases.map(\.rawValue)
                 + ["4K Cinema", "SwiftUI Performance", "Blender Open Movies", "Space Documentary", "Gaming Showcase"]
+        } else if mode == .saavan {
+            pool = saavanTrendingSongs.map(\.title)
+                + saavanTrendingArtists.map(\.name)
+                + SaavanLanguage.allCases.map(\.rawValue)
+                + ["Hindi Hits", "Punjabi Top 50", "Haryanavi", "Bhojpuri", "K-Pop", "J-Pop", "Russian Pop", "English Hits"]
         } else {
             pool = allKnownTracks.map(\.title)
                 + allKnownTracks.map(\.artistName)

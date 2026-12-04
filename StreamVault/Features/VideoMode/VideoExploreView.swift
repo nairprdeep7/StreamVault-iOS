@@ -18,7 +18,7 @@ public struct VideoExploreView: View {
             LazyVStack(alignment: .leading, spacing: 20) {
                 // Direct search bar trigger
                 Button {
-                    env.isSearchPresented = true
+                    env.openSearch(in: .video)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
@@ -93,7 +93,7 @@ public struct VideoExploreView: View {
                                         for: env.accountManager.activeProfile.id
                                     )
                                 ) {
-                                    env.activeChannelSheet = channel
+                                    env.openChannel(channel, in: .video)
                                 }
                             }
                         }
@@ -116,7 +116,7 @@ public struct VideoExploreView: View {
                             subtitle: "Try switching categories or searching directly.",
                             actionTitle: "Search All Videos"
                         ) {
-                            env.isSearchPresented = true
+                            env.openSearch(in: .video)
                         }
                     } else {
                         ForEach(categoryVideos) { video in

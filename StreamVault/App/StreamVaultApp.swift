@@ -21,10 +21,11 @@ private struct ThemedRootHost: View {
     @Environment(\.colorScheme) private var systemColorScheme
 
     var body: some View {
-        let palette = env.themeManager.palette(for: systemColorScheme)
+        let mode = env.playback.currentMode
+        let palette = env.themeManager.palette(for: systemColorScheme, mode: mode)
         RootContainerView()
             .environment(\.svPalette, palette)
-            .preferredColorScheme(env.themeManager.preferredColorScheme)
+            .preferredColorScheme(env.themeManager.effectiveColorScheme(for: mode))
             .tint(palette.accent)
     }
 }

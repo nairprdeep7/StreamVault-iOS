@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Top-left REy. Mode-Switching Brand Logo.
-/// - Video Mode: Red rectangular play symbol + REy. glitch wordmark.
-/// - Music Mode: Transforms smoothly into a music-note symbol + REy. glitch wordmark.
+/// Top-left Brand & Mode Identity View across all three independent modes:
+/// - Video Mode: Red rectangular play badge + REy. glitch wordmark
+/// - Music Mode: Music-note badge + REy. glitch wordmark
+/// - साVAN Mode: Mint-green glitched साVAN logo + साVAN identity
 public struct BrandModeLogoView: View {
     @Environment(\.svPalette) private var palette
     let mode: AppMode
@@ -19,9 +20,10 @@ public struct BrandModeLogoView: View {
                 onToggle()
             }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 ZStack {
-                    if mode == .video {
+                    switch mode {
+                    case .video:
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(
                                 LinearGradient(
@@ -30,17 +32,18 @@ public struct BrandModeLogoView: View {
                                     endPoint: .bottomTrailing
                                 )
                             )
-                            .frame(width: 40, height: 28)
-                            .shadow(color: palette.brandPlayRed.opacity(0.35), radius: 6, y: 2)
+                            .frame(width: 38, height: 27)
+                            .shadow(color: palette.brandPlayRed.opacity(0.35), radius: 5, y: 2)
                             .overlay {
                                 Image(systemName: "play.fill")
-                                    .font(.system(size: 13, weight: .bold))
+                                    .font(.system(size: 12, weight: .bold))
                                     .foregroundStyle(.white)
                                     .offset(x: 1)
                             }
-                            .transition(.scale(scale: 0.72).combined(with: .opacity))
-                    } else {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .transition(.scale(scale: 0.75).combined(with: .opacity))
+
+                    case .music:
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .fill(
                                 LinearGradient(
                                     colors: [palette.accent, palette.accentSecondary],
@@ -48,21 +51,38 @@ public struct BrandModeLogoView: View {
                                     endPoint: .bottomTrailing
                                 )
                             )
-                            .frame(width: 40, height: 28)
-                            .shadow(color: palette.accent.opacity(0.4), radius: 6, y: 2)
+                            .frame(width: 38, height: 27)
+                            .shadow(color: palette.accent.opacity(0.38), radius: 5, y: 2)
                             .overlay {
                                 Image(systemName: "music.note")
-                                    .font(.system(size: 14, weight: .bold))
+                                    .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(.white)
                             }
-                            .transition(.scale(scale: 0.72).combined(with: .opacity))
+                            .transition(.scale(scale: 0.75).combined(with: .opacity))
+
+                    case .saavan:
+                        Image("SaavanLogo")
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 34, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(palette.accentSecondary.opacity(0.55), lineWidth: 1)
+                            )
+                            .shadow(color: palette.accentSecondary.opacity(0.25), radius: 6, y: 2)
+                            .transition(.scale(scale: 0.75).combined(with: .opacity))
                     }
                 }
-                .frame(width: 40, height: 28)
+                .frame(width: 38, height: 34)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    ReyGlitchWordmark(fontSize: 20, textColor: palette.textPrimary)
-                    Text(mode == .video ? "Video Mode" : "Music Audio")
+                    if mode == .saavan {
+                        SaavanGlitchWordmark(fontSize: 19)
+                    } else {
+                        ReyGlitchWordmark(fontSize: 19, textColor: palette.textPrimary)
+                    }
+                    Text(mode.subtitle)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(mode == .video ? palette.brandPlayRed : palette.accent)
                 }
@@ -71,7 +91,7 @@ public struct BrandModeLogoView: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .medium), trigger: mode)
-        .accessibilityLabel(mode == .video ? "REy. Video Mode Logo" : "REy. Music Mode Logo")
+        .accessibilityLabel(mode == .saavan ? "साVAN Mode Logo" : "REy. \(mode.displayName) Mode Logo")
         .accessibilityHint(mode.accessibilitySwitchHint)
     }
 }
@@ -101,5 +121,27 @@ public struct ReyGlitchWordmark: View {
                 .foregroundStyle(textColor)
         }
         .accessibilityLabel("REy.")
+    }
+}
+
+/// Clean, minimal साVAN wordmark with subtle emerald digital-glitch displacement.
+public struct SaavanGlitchWordmark: View {
+    let fontSize: CGFloat
+
+    public init(fontSize: CGFloat = 19) {
+        self.fontSize = fontSize
+    }
+
+    public var body: some View {
+        ZStack {
+            Text("साVAN")
+                .font(.system(size: fontSize, weight: .black))
+                .foregroundStyle(Color(red: 0.08, green: 0.72, blue: 0.42).opacity(0.65))
+                .offset(x: 1.2, y: -0.3)
+            Text("साVAN")
+                .font(.system(size: fontSize, weight: .black))
+                .foregroundStyle(Color(red: 0.03, green: 0.28, blue: 0.15))
+        }
+        .accessibilityLabel("साVAN")
     }
 }

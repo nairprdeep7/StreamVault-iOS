@@ -98,7 +98,7 @@ public struct VideoSubscriptionsView: View {
                         LazyHStack(spacing: 12) {
                             ForEach(channels) { channel in
                                 ChannelChipCard(channel: channel, isSubscribed: true) {
-                                    env.activeChannelSheet = channel
+                                    env.openChannel(channel, in: .video)
                                 }
                             }
                         }
@@ -115,7 +115,7 @@ public struct VideoSubscriptionsView: View {
                                 env.playback.playVideo(video)
                             }, onChannelTap: {
                                 if let ch = channels.first(where: { $0.id == video.channelID }) {
-                                    env.activeChannelSheet = ch
+                                    env.openChannel(ch, in: .video)
                                 }
                             })
                         }
@@ -132,7 +132,7 @@ public struct VideoSubscriptionsView: View {
                         ForEach(unsubscribed) { channel in
                             HStack(spacing: 12) {
                                 Button {
-                                    env.activeChannelSheet = channel
+                                    env.openChannel(channel, in: .video)
                                 } label: {
                                     HStack(spacing: 12) {
                                         CachedAsyncImage(url: channel.avatarURL) {
