@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Top-left StreamVault Mode-Switching Brand Logo.
-/// - Video Mode: Red rectangular play symbol.
-/// - Music Mode: Transforms smoothly into a music-note symbol.
+/// Top-left REy. Mode-Switching Brand Logo.
+/// - Video Mode: Red rectangular play symbol + REy. glitch wordmark.
+/// - Music Mode: Transforms smoothly into a music-note symbol + REy. glitch wordmark.
 public struct BrandModeLogoView: View {
     @Environment(\.svPalette) private var palette
     let mode: AppMode
@@ -19,10 +19,9 @@ public struct BrandModeLogoView: View {
                 onToggle()
             }
         } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 ZStack {
                     if mode == .video {
-                        // Video Mode: Red rectangular play symbol
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(
                                 LinearGradient(
@@ -41,7 +40,6 @@ public struct BrandModeLogoView: View {
                             }
                             .transition(.scale(scale: 0.72).combined(with: .opacity))
                     } else {
-                        // Music Mode: Music-note symbol
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(
                                 LinearGradient(
@@ -63,9 +61,7 @@ public struct BrandModeLogoView: View {
                 .frame(width: 40, height: 28)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("REy")
-                        .font(.system(.headline, design: .rounded).weight(.bold))
-                        .foregroundStyle(palette.textPrimary)
+                    ReyGlitchWordmark(fontSize: 20, textColor: palette.textPrimary)
                     Text(mode == .video ? "Video Mode" : "Music Audio")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(mode == .video ? palette.brandPlayRed : palette.accent)
@@ -75,7 +71,35 @@ public struct BrandModeLogoView: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .medium), trigger: mode)
-        .accessibilityLabel(mode == .video ? "REy Video Mode Logo" : "REy Music Mode Logo")
+        .accessibilityLabel(mode == .video ? "REy. Video Mode Logo" : "REy. Music Mode Logo")
         .accessibilityHint(mode.accessibilitySwitchHint)
+    }
+}
+
+/// Clean, razor-sharp REy. wordmark with subtle red digital-glitch chromatic offset.
+public struct ReyGlitchWordmark: View {
+    let fontSize: CGFloat
+    let textColor: Color
+
+    public init(fontSize: CGFloat = 20, textColor: Color = .white) {
+        self.fontSize = fontSize
+        self.textColor = textColor
+    }
+
+    public var body: some View {
+        ZStack {
+            Text("REy.")
+                .font(.system(size: fontSize, weight: .black, design: .default))
+                .foregroundStyle(Color(red: 1.0, green: 0.09, blue: 0.21).opacity(0.82))
+                .offset(x: 1.4, y: -0.4)
+            Text("REy.")
+                .font(.system(size: fontSize, weight: .black, design: .default))
+                .foregroundStyle(Color(red: 0.80, green: 0.04, blue: 0.15).opacity(0.55))
+                .offset(x: -1.2, y: 0.4)
+            Text("REy.")
+                .font(.system(size: fontSize, weight: .black, design: .default))
+                .foregroundStyle(textColor)
+        }
+        .accessibilityLabel("REy.")
     }
 }

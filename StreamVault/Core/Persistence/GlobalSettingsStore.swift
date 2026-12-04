@@ -15,7 +15,6 @@ public final class GlobalSettingsStore {
         static let backgroundAudioEnabled = "streamvault.global.musicBackgroundAudioEnabled"
         static let allowCellularHighQuality = "streamvault.global.allowCellularHighQuality"
         static let autoPlayNextInMusic = "streamvault.global.autoPlayNextInMusic"
-        static let pictureInPictureEnabled = "streamvault.global.pipEnabled"
         static let youtubeAPIKey = "streamvault.config.youtubeAPIKey"
         static let googleOAuthClientID = "streamvault.config.googleOAuthClientID"
     }
@@ -63,10 +62,6 @@ public final class GlobalSettingsStore {
 
     public var autoPlayNextInMusic: Bool {
         didSet { defaults.set(autoPlayNextInMusic, forKey: Keys.autoPlayNextInMusic) }
-    }
-
-    public var pictureInPictureEnabled: Bool {
-        didSet { defaults.set(pictureInPictureEnabled, forKey: Keys.pictureInPictureEnabled) }
     }
 
     /// Optional user-supplied Google Cloud YouTube Data API v3 key (never hardcoded).
@@ -125,12 +120,6 @@ public final class GlobalSettingsStore {
             self.autoPlayNextInMusic = defaults.bool(forKey: Keys.autoPlayNextInMusic)
         } else {
             self.autoPlayNextInMusic = true
-        }
-
-        if defaults.object(forKey: Keys.pictureInPictureEnabled) != nil {
-            self.pictureInPictureEnabled = defaults.bool(forKey: Keys.pictureInPictureEnabled)
-        } else {
-            self.pictureInPictureEnabled = true
         }
 
         let envAPIKey = Bundle.main.object(forInfoDictionaryKey: "YOUTUBE_DATA_API_KEY") as? String ?? ""

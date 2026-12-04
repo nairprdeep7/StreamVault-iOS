@@ -92,4 +92,72 @@ final class PlaybackIsolationTests: XCTestCase {
         let settings2 = GlobalSettingsStore(defaults: defaults)
         XCTAssertEqual(settings2.lastActiveMode, .music)
     }
+
+    func testPictureInPictureIsStrictlyDisabled() {
+        let settings = GlobalSettingsStore(defaults: defaults)
+        let network = NetworkMonitor()
+        let videoEngine = VideoPlayerEngine(settings: settings, networkMonitor: network)
+
+        XCTAssertFalse(videoEngine.isPictureInPictureSupported, "Picture-in-Picture must never activate")
+    }
+
+    func testAuthorisedVideoDetachesSurfaceForBackgroundAudioAndReattachesWithoutRestart() {
+        let settings = GlobalSettingsStore(defaults: defaults)
+        let network = NetworkMonitor()
+        let videoEngine = VideoPlayerEngine(settings: settings, networkMonitor: network)
+
+        let hlsVideo = MediaCatalogRepository.openMediaVideos[0]
+        videoEngine.load(video: hlsVideo, startPosition: 95, autoPlay: true)
+
+        videoEngine.handleEnterBackground()
+        XCTAssertTrue(videoEngine.isVideoSurfaceDetachedForBackground)
+        XCTAssertEqual(videoEngine.currentVideo?.id, hlsVideo.id)
+        XCTAssertNil(videoEngine.backgroundComplianceNotice)
+
+        videoEngine.handleEnterForeground()
+        XCTAssertFalse(videoEngine.isVideoSurfaceDetachedForBackground)
+        XCTAssertEqual(videoEngine.currentVideo?.id, hlsVideo.id)
+    }
+
+    func testYouTubeVideoPausesGracefullyInBackgroundWithComplianceNotice() {
+        let settings = GlobalSettingsStore(defaults: defaults)
+        let network = NetworkMonitor()
+        let videoEngine = VideoPlayerEngine(settings: settings, networkMonitor: network)
+
+        let ytVideo = VideoItem(
+            id: "yt_sample123",
+            title: "Sample YouTube Video",
+            channelID: "ch_yt",
+            channelName: "Creator",
+            thumbnailURL: URL(string: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")!,
+            durationSeconds: 300,
+            viewCountText: "1M views",
+            publishedAt: .now,
+            descriptionText: "Official YouTube video",
+            category: .technology,
+            sourceKind: .youTubeOfficialEmbed,
+            masterStreamURL: nil,
+            youTubeVideoID: "dQw4w9WgXcQ"
+        )
+
+        videoEngine.load(video: ytVideo, startPosition: 42, autoPlay: true)
+        XCTAssertTrue(videoEngine.isPlaying)
+
+        videoEngine.handleEnterBackground()
+        XCTAssertFalse(videoEngine.isPlaying, "YouTube embed must pause gracefully in background")
+        XCTAssertNotNil(videoEngine.backgroundComplianceNotice)
+        XCTAssertEqual(videoEngine.youTubePauseSignal, 1)
+    }
+
+    func testMusicRestorePausedTrackPreservesQueueAndPositionAfterColdLaunch() {
+        let settings = GlobalSettingsStore(defaults: defaults)
+        let musicEngine = MusicAudioEngine(settings: settings)
+        let tracks = MediaCatalogRepository.openLicenseTracks
+
+        musicEngine.restorePausedTrack(tracks[2], inQueue: tracks, position: 118)
+        XCTAssertEqual(musicEngine.currentTrack?.id, tracks[2].id)
+        XCTAssertEqual(musicEngine.currentTime, 118)
+        XCTAssertEqual(musicEngine.queue.count, tracks.count)
+        XCTAssertFalse(musicEngine.isPlaying)
+    }
 }

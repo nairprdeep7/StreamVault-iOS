@@ -3,25 +3,28 @@ import WebKit
 
 /// Compliant foreground-only YouTube embed surface used exclusively when playing
 /// YouTube Data API v3 video IDs in Video Mode.
-/// Supplies an official HTTPS bundle-identifier `Referer` and `origin` per YouTube's
-/// IFrame Player API mobile WebView requirements (resolving Error 153).
-/// Respects YouTube Terms of Service, advertisements, and DRM; never extracts streams,
-/// never blocks ads, and never runs in Music Mode or in the background.
+/// - Supplies an official HTTPS bundle-identifier `Referer` and `origin` (resolving Error 153).
+/// - Strictly disables Picture-in-Picture (`allowsPictureInPictureMediaPlayback = false`).
+/// - Respects YouTube Terms of Service, advertisements, DRM, and background-playback policies:
+///   pauses gracefully via YouTube IFrame postMessage when the app enters the background
+///   without reloading or restarting the video when returning to foreground.
 public struct YouTubeCompliancePlayerView: UIViewRepresentable {
     public let videoID: String
     public let startSeconds: Int
     public let isPlaying: Bool
+    public let pauseSignal: Int
 
-    public init(videoID: String, startSeconds: Int = 0, isPlaying: Bool = true) {
+    public init(videoID: String, startSeconds: Int = 0, isPlaying: Bool = true, pauseSignal: Int = 0) {
         self.videoID = videoID
         self.startSeconds = startSeconds
         self.isPlaying = isPlaying
+        self.pauseSignal = pauseSignal
     }
 
     public func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
-        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = false // Strictly no Picture-in-Picture
         config.mediaTypesRequiringUserActionForPlayback = []
 
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -36,7 +39,22 @@ public struct YouTubeCompliancePlayerView: UIViewRepresentable {
     public func updateUIView(_ uiView: WKWebView, context: Context) {
         if context.coordinator.loadedVideoID != videoID {
             context.coordinator.loadedVideoID = videoID
+            context.coordinator.lastPauseSignal = pauseSignal
             loadEmbed(in: uiView)
+            return
+        }
+        // Gracefully pause via YouTube IFrame API postMessage without reloading the video
+        if context.coordinator.lastPauseSignal != pauseSignal {
+            context.coordinator.lastPauseSignal = pauseSignal
+            let pauseJS = """
+            (function() {
+              var f = document.getElementById('yt-embed');
+              if (f && f.contentWindow) {
+                f.contentWindow.postMessage(JSON.stringify({event:'command',func:'pauseVideo',args:[]}), '*');
+              }
+            })();
+            """
+            uiView.evaluateJavaScript(pauseJS, completionHandler: nil)
         }
     }
 
@@ -46,7 +64,7 @@ public struct YouTubeCompliancePlayerView: UIViewRepresentable {
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(loadedVideoID: videoID)
+        Coordinator(loadedVideoID: videoID, lastPauseSignal: pauseSignal)
     }
 
     private func loadEmbed(in webView: WKWebView) {
@@ -84,11 +102,12 @@ public struct YouTubeCompliancePlayerView: UIViewRepresentable {
         </head>
         <body>
           <iframe
+            id="yt-embed"
             src="\(embedSrc)"
             title="YouTube video player"
             frameborder="0"
             referrerpolicy="strict-origin-when-cross-origin"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; web-share"
             allowfullscreen>
           </iframe>
         </body>
@@ -101,8 +120,10 @@ public struct YouTubeCompliancePlayerView: UIViewRepresentable {
 
     public final class Coordinator {
         public var loadedVideoID: String
-        public init(loadedVideoID: String) {
+        public var lastPauseSignal: Int
+        public init(loadedVideoID: String, lastPauseSignal: Int) {
             self.loadedVideoID = loadedVideoID
+            self.lastPauseSignal = lastPauseSignal
         }
     }
 }

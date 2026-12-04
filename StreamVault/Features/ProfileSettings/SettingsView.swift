@@ -61,10 +61,6 @@ public struct SettingsView: View {
                 }
                 .listRowBackground(palette.card)
 
-                Toggle("Picture-in-Picture (Video Mode)", isOn: $settings.pictureInPictureEnabled)
-                    .tint(palette.accent)
-                    .listRowBackground(palette.card)
-
                 Toggle("Music Background & Lock-Screen Audio", isOn: $settings.musicBackgroundAudioEnabled)
                     .tint(palette.accent)
                     .listRowBackground(palette.card)
@@ -257,11 +253,11 @@ public struct SettingsView: View {
             }
 
             // 7. Application Information
-            Section("About REy") {
+            Section {
                 HStack {
                     Text("App Name")
                     Spacer()
-                    Text("REy (v2.1.0)")
+                    Text("REy. (v2.2.0)")
                         .foregroundStyle(palette.textSecondary)
                 }
                 .listRowBackground(palette.card)
@@ -278,11 +274,24 @@ public struct SettingsView: View {
                 HStack {
                     Text("Music Audio Engine")
                     Spacer()
-                    Text("100% Open-Source Audius Full Tracks")
+                    Text("Background Audio-Only (Audius)")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }
                 .listRowBackground(palette.card)
+
+                HStack {
+                    Text("Picture-in-Picture")
+                    Spacer()
+                    Text("Disabled")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .listRowBackground(palette.card)
+            } header: {
+                Text("About REy.")
+            } footer: {
+                Text("Audio continues when locked or switching apps. If iOS force-quits REy. from the app switcher, playback stops as managed by iOS and your saved position is restored when you reopen REy.")
             }
         }
         .scrollContentBackground(.hidden)

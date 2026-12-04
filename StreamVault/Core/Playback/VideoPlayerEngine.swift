@@ -1,13 +1,17 @@
 import AVFoundation
-import AVKit
-import Combine
 import Foundation
+import MediaPlayer
 import SwiftUI
 import UIKit
 
 /// Native AVFoundation Video Player Engine for Video Mode ONLY.
-/// Supports ABR quality adaptation, PiP, playback speeds (0.25x–2.5x), captions/subtitles,
-/// stall recovery, playback position memory, and immediate deterministic teardown on mode switch.
+/// - Strictly NO Picture-in-Picture (PiP never activates; no floating video window).
+/// - For authorised direct HLS/MP4 sources: detaches AVPlayerLayer on entering background so
+///   authorised audio continues seamlessly while locked or in another app, with full Lock Screen
+///   & Control Center controls, then seamlessly reattaches video frames on returning to foreground
+///   without restarting playback.
+/// - For official YouTube embed videos: strictly respects YouTube policy by pausing gracefully
+///   on backgrounding and displaying a clear compliance explanation (never extracting YouTube audio).
 @MainActor
 @Observable
 public final class VideoPlayerEngine: NSObject {
@@ -23,9 +27,12 @@ public final class VideoPlayerEngine: NSObject {
     public private(set) var volume: Float = 1.0
     public private(set) var isMuted: Bool = false
     public private(set) var isFullScreen: Bool = false
-    public private(set) var isPictureInPictureActive: Bool = false
-    public private(set) var isPictureInPicturePossible: Bool = false
+    public private(set) var isVideoSurfaceDetachedForBackground: Bool = false
+    public private(set) var backgroundComplianceNotice: String?
     public private(set) var errorMessage: String?
+
+    /// Strictly disabled per product requirement (PiP must never activate).
+    public let isPictureInPictureSupported: Bool = false
 
     /// Genuine variants discovered from the actual video source (never fabricated).
     public private(set) var availableVariants: [VideoStreamVariant] = []
@@ -37,21 +44,32 @@ public final class VideoPlayerEngine: NSObject {
     public private(set) var availableCaptionOptions: [SubtitleTrackDescriptor] = []
     public private(set) var selectedCaptionID: String? = nil
 
-    /// Callback invoked periodically and on pause/teardown to persist playback position per profile.
+    /// Incrementing signal telling YouTubeCompliancePlayerView to pause cleanly without reloading.
+    public private(set) var youTubePauseSignal: Int = 0
+
+    /// Callback invoked periodically and on pause/background/teardown to persist playback position per profile.
     public var onPositionChanged: ((VideoItem, TimeInterval) -> Void)?
 
     private let qualityEngine = VideoQualityEngine()
     private let settings: GlobalSettingsStore
     private let networkMonitor: NetworkMonitor
 
+    private weak var attachedPlayerLayer: AVPlayerLayer?
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     private var loadedRangesObservation: NSKeyValueObservation?
     private var stallObserver: NSObjectProtocol?
     private var endObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
     private var manifestTask: Task<Void, Never>?
-    private var pipController: AVPictureInPictureController?
+    private var artworkTask: Task<Void, Never>?
+    private var cachedThumbnail: UIImage?
+    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
+    private var wasPlayingBeforeInterruption: Bool = false
     private var lastQualityAdaptationAt: Date = .distantPast
     private var lastSavedTick: TimeInterval = -10
 
@@ -60,12 +78,14 @@ public final class VideoPlayerEngine: NSObject {
         self.networkMonitor = networkMonitor
         self.playbackRate = settings.defaultPlaybackSpeed
         super.init()
+        observeAppLifecycleAndAudioSession()
     }
 
     public func load(video: VideoItem, startPosition: TimeInterval = 0, autoPlay: Bool = true) {
         teardownInternal(clearCurrentVideo: false)
         self.currentVideo = video
         self.errorMessage = nil
+        self.backgroundComplianceNotice = nil
         self.isReady = false
         self.isBuffering = true
         self.currentTime = max(0, startPosition)
@@ -77,9 +97,10 @@ public final class VideoPlayerEngine: NSObject {
         self.availableCaptionOptions = video.subtitleTracks
         self.selectedCaptionID = settings.captionsEnabledByDefault ? video.subtitleTracks.first?.id : nil
         self.playbackRate = settings.defaultPlaybackSpeed
+        self.cachedThumbnail = nil
 
         guard video.sourceKind == .nativeAuthorisedHLS else {
-            // Official YouTube embed items are rendered by YouTubeCompliancePlayerView (foreground only)
+            // Official YouTube embed items play strictly via compliant foreground WKWebView
             self.isBuffering = false
             self.isReady = true
             self.isPlaying = autoPlay
@@ -93,22 +114,28 @@ public final class VideoPlayerEngine: NSObject {
         }
 
         configureVideoAudioSession()
+        configureVideoRemoteCommands()
 
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
-        // Intelligent initial buffering for fast startup and reduced stalling
         item.preferredForwardBufferDuration = networkMonitor.tier == .wifi ? 18.0 : 12.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
 
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.automaticallyWaitsToMinimizeStalling = true
+        newPlayer.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         newPlayer.volume = volume
         newPlayer.isMuted = isMuted
         self.player = newPlayer
 
-        attachObservers(to: newPlayer, item: item, startPosition: startPosition, autoPlay: autoPlay)
+        if !isVideoSurfaceDetachedForBackground {
+            attachedPlayerLayer?.player = newPlayer
+        }
 
-        // Inspect genuine HLS variants asynchronously without blocking startup
+        attachObservers(to: newPlayer, item: item, startPosition: startPosition, autoPlay: autoPlay)
+        updateVideoNowPlayingInfo()
+        fetchVideoArtwork(for: video)
+
         manifestTask = Task { [weak self] in
             guard let self else { return }
             let variants = await self.qualityEngine.discoverGenuineVariants(for: url)
@@ -120,8 +147,13 @@ public final class VideoPlayerEngine: NSObject {
     }
 
     public func togglePlayPause() {
+        backgroundComplianceNotice = nil
         if currentVideo?.sourceKind == .youTubeOfficialEmbed {
             isPlaying.toggle()
+            if !isPlaying {
+                youTubePauseSignal &+= 1
+                persistCurrentPosition()
+            }
             return
         }
         guard let player else { return }
@@ -130,33 +162,40 @@ public final class VideoPlayerEngine: NSObject {
             isPlaying = false
             persistCurrentPosition()
         } else {
+            configureVideoAudioSession()
             if currentTime >= duration - 1, duration > 5 {
                 seek(to: 0)
             }
             player.playImmediately(atRate: playbackRate)
             isPlaying = true
         }
+        updateVideoNowPlayingInfo()
     }
 
     public func play() {
+        backgroundComplianceNotice = nil
         if currentVideo?.sourceKind == .youTubeOfficialEmbed {
             isPlaying = true
             return
         }
         guard let player else { return }
+        configureVideoAudioSession()
         player.playImmediately(atRate: playbackRate)
         isPlaying = true
+        updateVideoNowPlayingInfo()
     }
 
     public func pause() {
         if currentVideo?.sourceKind == .youTubeOfficialEmbed {
             isPlaying = false
+            youTubePauseSignal &+= 1
             persistCurrentPosition()
             return
         }
         player?.pause()
         isPlaying = false
         persistCurrentPosition()
+        updateVideoNowPlayingInfo()
     }
 
     public func seek(to seconds: TimeInterval) {
@@ -167,6 +206,7 @@ public final class VideoPlayerEngine: NSObject {
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
                 self?.persistCurrentPosition()
+                self?.updateVideoNowPlayingInfo()
             }
         }
     }
@@ -181,6 +221,7 @@ public final class VideoPlayerEngine: NSObject {
         if isPlaying, let player {
             player.rate = rate
         }
+        updateVideoNowPlayingInfo()
     }
 
     public func setVolume(_ value: Float) {
@@ -216,30 +257,14 @@ public final class VideoPlayerEngine: NSObject {
         }
     }
 
+    /// Binds an AVPlayerLayer for inline/fullscreen rendering WITHOUT enabling Picture-in-Picture.
     public func attachPlayerLayer(_ layer: AVPlayerLayer) {
-        layer.player = player
-        guard settings.pictureInPictureEnabled,
-              AVPictureInPictureController.isPictureInPictureSupported() else {
-            pipController = nil
-            isPictureInPicturePossible = false
-            return
-        }
-        if pipController?.playerLayer !== layer {
-            let controller = AVPictureInPictureController(playerLayer: layer)
-            controller?.delegate = self
-            controller?.canStartPictureInPictureAutomaticallyFromInline = true
-            pipController = controller
-            isPictureInPicturePossible = controller?.isPictureInPicturePossible ?? false
-        }
+        attachedPlayerLayer = layer
+        layer.player = isVideoSurfaceDetachedForBackground ? nil : player
     }
 
-    public func togglePictureInPicture() {
-        guard let pipController else { return }
-        if pipController.isPictureInPictureActive {
-            pipController.stopPictureInPicture()
-        } else if pipController.isPictureInPicturePossible {
-            pipController.startPictureInPicture()
-        }
+    public func dismissComplianceNotice() {
+        backgroundComplianceNotice = nil
     }
 
     public func retryCurrentVideo() {
@@ -247,7 +272,40 @@ public final class VideoPlayerEngine: NSObject {
         load(video: video, startPosition: currentTime, autoPlay: true)
     }
 
-    /// Immediately terminates all video playback, PiP, observers, and audio session bindings.
+    /// Handles iOS entering background (screen lock or switching apps) WITHOUT Picture-in-Picture.
+    /// - Authorised HLS/MP4 videos detach their AVPlayerLayer so audio continues smoothly on the lock screen.
+    /// - YouTube official embeds pause gracefully with a transparent compliance explanation.
+    public func handleEnterBackground() {
+        guard let video = currentVideo else { return }
+        persistCurrentPosition()
+
+        switch video.sourceKind {
+        case .nativeAuthorisedHLS:
+            // Detach video layer so iOS permits authorised background audio without PiP
+            isVideoSurfaceDetachedForBackground = true
+            attachedPlayerLayer?.player = nil
+            updateVideoNowPlayingInfo()
+
+        case .youTubeOfficialEmbed:
+            // Respect YouTube's official background playback restriction
+            if isPlaying {
+                isPlaying = false
+                youTubePauseSignal &+= 1
+                backgroundComplianceNotice = "YouTube paused in the background because YouTube's official player does not permit background audio. Tap Play to continue from your saved position."
+            }
+        }
+    }
+
+    /// Seamlessly reattaches video rendering on returning to foreground without restarting playback.
+    public func handleEnterForeground() {
+        isVideoSurfaceDetachedForBackground = false
+        if let player, currentVideo?.sourceKind == .nativeAuthorisedHLS {
+            attachedPlayerLayer?.player = player
+            updateVideoNowPlayingInfo()
+        }
+    }
+
+    /// Immediately terminates all video playback, observers, and Lock Screen controls.
     /// Guaranteed to leave zero active video playback or background audio when switching to Music Mode.
     public func teardownImmediately() {
         persistCurrentPosition()
@@ -265,13 +323,8 @@ public final class VideoPlayerEngine: NSObject {
     private func teardownInternal(clearCurrentVideo: Bool) {
         manifestTask?.cancel()
         manifestTask = nil
-
-        if let pip = pipController, pip.isPictureInPictureActive {
-            pip.stopPictureInPicture()
-        }
-        pipController = nil
-        isPictureInPictureActive = false
-        isPictureInPicturePossible = false
+        artworkTask?.cancel()
+        artworkTask = nil
 
         if let token = timeObserverToken, let existingPlayer = player {
             existingPlayer.removeTimeObserver(token)
@@ -293,15 +346,21 @@ public final class VideoPlayerEngine: NSObject {
         }
         endObserver = nil
 
+        attachedPlayerLayer?.player = nil
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
 
+        teardownVideoRemoteCommands()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+
         isPlaying = false
         isBuffering = false
         isReady = false
+        isVideoSurfaceDetachedForBackground = false
         if clearCurrentVideo {
             currentVideo = nil
+            backgroundComplianceNotice = nil
         }
     }
 
@@ -343,6 +402,7 @@ public final class VideoPlayerEngine: NSObject {
                         player.playImmediately(atRate: self.playbackRate)
                         self.isPlaying = true
                     }
+                    self.updateVideoNowPlayingInfo()
                 case .failed:
                     self.isBuffering = false
                     self.isPlaying = false
@@ -363,9 +423,11 @@ public final class VideoPlayerEngine: NSObject {
                 case .playing:
                     self.isBuffering = false
                     self.isPlaying = true
+                    self.updateVideoNowPlayingInfo()
                 case .paused:
                     self.isBuffering = false
                     self.isPlaying = false
+                    self.updateVideoNowPlayingInfo()
                 @unknown default:
                     break
                 }
@@ -410,7 +472,6 @@ public final class VideoPlayerEngine: NSObject {
                 self.recentStallCount += 1
                 self.isBuffering = true
                 self.applyQualityPolicy(force: true)
-                // Attempt gentle stall recovery when online
                 if self.networkMonitor.isConnected, self.isPlaying {
                     self.player?.playImmediately(atRate: self.playbackRate)
                 }
@@ -426,12 +487,172 @@ public final class VideoPlayerEngine: NSObject {
                 guard let self else { return }
                 self.isPlaying = false
                 self.persistCurrentPosition()
+                self.updateVideoNowPlayingInfo()
+            }
+        }
+    }
+
+    // MARK: - Lock Screen & Control Center Controls (Authorised Direct Video Only)
+
+    private func configureVideoRemoteCommands() {
+        teardownVideoRemoteCommands()
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
+        let playToken = center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.play() }
+            return .success
+        }
+
+        center.pauseCommand.isEnabled = true
+        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+
+        center.togglePlayPauseCommand.isEnabled = true
+        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.togglePlayPause() }
+            return .success
+        }
+
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [10]
+        let fwdToken = center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.seekBy(10) }
+            return .success
+        }
+
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.preferredIntervals = [10]
+        let backToken = center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.seekBy(-10) }
+            return .success
+        }
+
+        center.changePlaybackPositionCommand.isEnabled = true
+        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            Task { @MainActor in self?.seek(to: posEvent.positionTime) }
+            return .success
+        }
+
+        remoteCommandTokens = [
+            (center.playCommand, playToken),
+            (center.pauseCommand, pauseToken),
+            (center.togglePlayPauseCommand, toggleToken),
+            (center.skipForwardCommand, fwdToken),
+            (center.skipBackwardCommand, backToken),
+            (center.changePlaybackPositionCommand, seekToken)
+        ]
+    }
+
+    private func teardownVideoRemoteCommands() {
+        for (command, token) in remoteCommandTokens {
+            command.removeTarget(token)
+        }
+        remoteCommandTokens.removeAll()
+    }
+
+    private func updateVideoNowPlayingInfo() {
+        guard let video = currentVideo, video.sourceKind == .nativeAuthorisedHLS else {
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: video.title,
+            MPMediaItemPropertyArtist: video.channelName,
+            MPMediaItemPropertyPlaybackDuration: max(duration, video.durationSeconds),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue
+        ]
+        if let thumb = cachedThumbnail {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: thumb.size) { _ in thumb }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func fetchVideoArtwork(for video: VideoItem) {
+        artworkTask?.cancel()
+        artworkTask = Task { [weak self] in
+            guard let image = await ImageCacheManager.shared.image(for: video.thumbnailURL),
+                  !Task.isCancelled else { return }
+            self?.cachedThumbnail = image
+            self?.updateVideoNowPlayingInfo()
+        }
+    }
+
+    // MARK: - App Lifecycle, Interruptions & Route Changes
+
+    private func observeAppLifecycleAndAudioSession() {
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleEnterBackground()
+            }
+        }
+
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleEnterForeground()
+            }
+        }
+
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let userInfo = notification.userInfo,
+                  let typeRaw = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+            let optionsRaw = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+            Task { @MainActor [weak self] in
+                guard let self, self.currentVideo != nil else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.pause()
+                case .ended:
+                    if options.contains(.shouldResume), self.wasPlayingBeforeInterruption {
+                        self.play()
+                    }
+                    self.wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let userInfo = notification.userInfo,
+                  let reasonRaw = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+            if reason == .oldDeviceUnavailable {
+                Task { @MainActor [weak self] in
+                    guard let self, self.currentVideo != nil else { return }
+                    self.pause()
+                }
             }
         }
     }
 
     private func applyQualityPolicy(force: Bool) {
-        // Avoid rapid oscillation: minimum 8s hysteresis unless explicitly forced
         if !force && Date().timeIntervalSince(lastQualityAdaptationAt) < 8.0 {
             return
         }
@@ -489,21 +710,7 @@ public final class VideoPlayerEngine: NSObject {
     }
 }
 
-extension VideoPlayerEngine: AVPictureInPictureControllerDelegate {
-    nonisolated public func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor in
-            self.isPictureInPictureActive = true
-        }
-    }
-
-    nonisolated public func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor in
-            self.isPictureInPictureActive = false
-        }
-    }
-}
-
-/// Native UIKit AVPlayerLayer host supporting smooth scaling and AVPictureInPictureController.
+/// Native UIKit AVPlayerLayer host supporting smooth scaling and background-audio detach without PiP.
 public struct NativeAVPlayerSurface: UIViewRepresentable {
     public let engine: VideoPlayerEngine
 
@@ -520,9 +727,7 @@ public struct NativeAVPlayerSurface: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: PlayerContainerView, context: Context) {
-        if uiView.playerLayer.player !== engine.player {
-            engine.attachPlayerLayer(uiView.playerLayer)
-        }
+        engine.attachPlayerLayer(uiView.playerLayer)
     }
 
     public final class PlayerContainerView: UIView {

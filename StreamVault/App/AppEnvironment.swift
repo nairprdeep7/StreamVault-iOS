@@ -48,6 +48,62 @@ public final class AppEnvironment {
 
         // Seed starter subscriptions per profile only if that profile has zero subscriptions yet
         seedStarterSubscriptionsIfNeeded(for: accounts.activeProfile.id)
+        restoreSavedPlaybackStateOnLaunch()
+    }
+
+    /// Restores the active profile's last saved playback item & timestamp after app termination
+    /// or force-quit (paused and ready to resume without starting duplicate playback sessions).
+    public func restoreSavedPlaybackStateOnLaunch() {
+        let profileID = accountManager.activeProfile.id
+        let privacy = profileStore.privacyState(for: profileID)
+
+        switch playback.currentMode {
+        case .video:
+            if let lastID = privacy.lastWatchedVideoID,
+               let record = profileStore.fetchWatchHistory(for: profileID).first(where: { $0.videoID == lastID }) {
+                let video = catalog.video(byID: lastID) ?? VideoItem(
+                    id: record.videoID,
+                    title: record.title,
+                    channelID: record.channelID,
+                    channelName: record.channelName,
+                    thumbnailURL: URL(string: record.thumbnailURLString) ?? URL(string: "https://picsum.photos/320/180")!,
+                    durationSeconds: record.durationSeconds,
+                    viewCountText: "Saved Session",
+                    publishedAt: record.watchedAt,
+                    descriptionText: "",
+                    category: VideoCategory(rawValue: record.categoryRawValue) ?? .trending,
+                    sourceKind: VideoSourceKind(rawValue: record.sourceKindRawValue) ?? .nativeAuthorisedHLS,
+                    masterStreamURL: record.masterStreamURLString.flatMap(URL.init(string:)),
+                    youTubeVideoID: record.youTubeVideoID
+                )
+                playback.videoEngine.load(video: video, startPosition: privacy.lastWatchedPositionSeconds, autoPlay: false)
+            }
+        case .music:
+            if let lastID = privacy.lastPlayedMusicTrackID,
+               let record = profileStore.fetchMusicHistory(for: profileID).first(where: { $0.trackID == lastID }),
+               let artURL = URL(string: record.artworkURLString),
+               let streamURL = URL(string: record.audioStreamURLString) {
+                let track = catalog.track(byID: lastID) ?? MusicTrack(
+                    id: record.trackID,
+                    title: record.title,
+                    artistName: record.artistName,
+                    artistID: record.artistID,
+                    albumTitle: record.albumTitle,
+                    albumID: record.albumID,
+                    artworkURL: artURL,
+                    audioStreamURL: streamURL,
+                    durationSeconds: record.durationSeconds,
+                    genre: MusicCategory(rawValue: record.genreRawValue) ?? .trending,
+                    releaseYear: record.releaseYear,
+                    lyrics: record.lyrics
+                )
+                playback.musicEngine.restorePausedTrack(
+                    track,
+                    inQueue: catalog.allKnownTracks,
+                    position: privacy.lastPlayedMusicPositionSeconds
+                )
+            }
+        }
     }
 
     public func seedStarterSubscriptionsIfNeeded(for profileID: String) {

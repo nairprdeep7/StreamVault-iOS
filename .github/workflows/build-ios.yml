@@ -76,9 +76,9 @@ jobs:
           TAG="latest"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/REy-unsigned.ipa --clobber
-            gh release edit "$TAG" --title "REy for iOS (Latest Build)" --notes "Latest unsigned iOS IPA build for sideloading with Sideloadly or AltServer. Commit: ${GITHUB_SHA}"
+            gh release edit "$TAG" --title "REy. for iOS (Latest Build)" --notes "Latest unsigned iOS IPA build of REy. (background audio without PiP, lock-screen controls, deep-purple glitch REy. identity). Commit: ${GITHUB_SHA}"
           else
-            gh release create "$TAG" build/REy-unsigned.ipa --title "REy for iOS (Latest Build)" --notes "Latest unsigned iOS IPA build for sideloading with Sideloadly or AltServer. Commit: ${GITHUB_SHA}"
+            gh release create "$TAG" build/REy-unsigned.ipa --title "REy. for iOS (Latest Build)" --notes "Latest unsigned iOS IPA build of REy. (background audio without PiP, lock-screen controls, deep-purple glitch REy. identity). Commit: ${GITHUB_SHA}"
           fi
 
       - name: Run REy XCTest Suite

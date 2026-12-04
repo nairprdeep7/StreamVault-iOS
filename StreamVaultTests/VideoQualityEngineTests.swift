@@ -81,7 +81,7 @@ final class VideoQualityEngineTests: XCTestCase {
         XCTAssertEqual(tracks.count, 1)
         XCTAssertEqual(tracks[0].title, "Midnight Velocity")
         XCTAssertEqual(tracks[0].durationSeconds, 264)
-        XCTAssertTrue(tracks[0].audioStreamURL.absoluteString.contains("/tracks/abc123/stream?app_name=StreamVault"))
+        XCTAssertTrue(tracks[0].audioStreamURL.absoluteString.contains("/tracks/abc123/stream?app_name=REy"))
         XCTAssertTrue(tracks[0].allowsBackgroundPlayback)
     }
 

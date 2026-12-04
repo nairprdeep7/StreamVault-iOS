@@ -5,9 +5,12 @@ import SwiftUI
 import UIKit
 
 /// Pure audio-only Music Playback Engine for Music Mode ONLY.
-/// Uses AVQueuePlayer for gapless audio transitions, AVAudioSession (.playback) for
-/// continuous background/lock-screen playback, MPNowPlayingInfoCenter, and MPRemoteCommandCenter.
-/// Structurally incapable of rendering or playing video.
+/// - Guaranteed continuous background playback when screen is locked or user switches apps.
+/// - Strictly NO Picture-in-Picture and NO video rendering.
+/// - Configures AVAudioSession (.playback, .default) and registers isolated MPRemoteCommandCenter
+///   handlers + MPNowPlayingInfoCenter metadata (title, artist, album, artwork, progress, rate).
+/// - Preserves queue and playback position across background/foreground transitions and handles
+///   calls, alarms, headphone disconnects, and audio-route changes without duplicate sessions.
 @MainActor
 @Observable
 public final class MusicAudioEngine {
@@ -31,17 +34,20 @@ public final class MusicAudioEngine {
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
     private var stallObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var timeControlObservation: NSKeyValueObservation?
     private var artworkTask: Task<Void, Never>?
     private var cachedArtworkImage: UIImage?
-    private var remoteCommandsConfigured: Bool = false
+    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
+    private var wasPlayingBeforeInterruption: Bool = false
     private var lastSavedTick: TimeInterval = -10
 
     public init(settings: GlobalSettingsStore) {
         self.settings = settings
-        observeAudioSessionNotifications()
+        observeAudioSessionAndLifecycleNotifications()
     }
 
     public func play(
@@ -62,7 +68,18 @@ public final class MusicAudioEngine {
             currentIndex = 0
         }
 
-        startCurrentTrack(startPosition: startPosition)
+        startCurrentTrack(startPosition: startPosition, autoPlay: true)
+    }
+
+    /// Restores a previously saved track & timestamp after cold launch without auto-starting audio.
+    public func restorePausedTrack(_ track: MusicTrack, inQueue tracks: [MusicTrack], position: TimeInterval) {
+        originalQueue = tracks.isEmpty ? [track] : tracks
+        queue = originalQueue
+        currentIndex = queue.firstIndex(where: { $0.id == track.id }) ?? 0
+        currentTrack = track
+        currentTime = max(0, position)
+        duration = track.durationSeconds
+        isPlaying = false
     }
 
     public func addToQueue(_ track: MusicTrack, playNext: Bool = false) {
@@ -95,7 +112,7 @@ public final class MusicAudioEngine {
             teardownImmediately()
         } else if removingCurrent {
             currentIndex = min(currentIndex, queue.count - 1)
-            startCurrentTrack(startPosition: 0)
+            startCurrentTrack(startPosition: 0, autoPlay: isPlaying)
         } else {
             prebufferNextGaplessItem()
         }
@@ -113,7 +130,7 @@ public final class MusicAudioEngine {
     public func jumpToQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
         currentIndex = index
-        startCurrentTrack(startPosition: 0)
+        startCurrentTrack(startPosition: 0, autoPlay: true)
     }
 
     public func togglePlayPause() {
@@ -128,7 +145,8 @@ public final class MusicAudioEngine {
             isPlaying = false
             persistCurrentPosition()
         } else {
-            configureAudioOnlySession()
+            configureBackgroundAudioSession()
+            configureRemoteCommands()
             queuePlayer.play()
             isPlaying = true
         }
@@ -136,8 +154,15 @@ public final class MusicAudioEngine {
     }
 
     public func playCurrent() {
-        configureAudioOnlySession()
-        queuePlayer?.play()
+        guard let queuePlayer else {
+            if let track = currentTrack {
+                play(track: track, inQueue: queue.isEmpty ? [track] : queue, startPosition: currentTime)
+            }
+            return
+        }
+        configureBackgroundAudioSession()
+        configureRemoteCommands()
+        queuePlayer.play()
         isPlaying = true
         updateNowPlayingInfo()
     }
@@ -154,10 +179,10 @@ public final class MusicAudioEngine {
         persistCurrentPosition()
         if currentIndex + 1 < queue.count {
             currentIndex += 1
-            startCurrentTrack(startPosition: 0)
+            startCurrentTrack(startPosition: 0, autoPlay: true)
         } else if repeatMode == .all {
             currentIndex = 0
-            startCurrentTrack(startPosition: 0)
+            startCurrentTrack(startPosition: 0, autoPlay: true)
         } else {
             pauseCurrent()
             seek(to: 0)
@@ -173,10 +198,10 @@ public final class MusicAudioEngine {
         persistCurrentPosition()
         if currentIndex > 0 {
             currentIndex -= 1
-            startCurrentTrack(startPosition: 0)
+            startCurrentTrack(startPosition: 0, autoPlay: true)
         } else if repeatMode == .all {
             currentIndex = queue.count - 1
-            startCurrentTrack(startPosition: 0)
+            startCurrentTrack(startPosition: 0, autoPlay: true)
         } else {
             seek(to: 0)
         }
@@ -224,7 +249,7 @@ public final class MusicAudioEngine {
     }
 
     /// Immediately terminates music playback, clears Now Playing / Remote Controls, and releases the session.
-    /// Called synchronously when switching from Music Mode back to Video Mode.
+    /// Prevents duplicate playback instances when switching back to Video Mode.
     public func teardownImmediately() {
         persistCurrentPosition()
         artworkTask?.cancel()
@@ -259,10 +284,11 @@ public final class MusicAudioEngine {
 
     // MARK: - Internal Audio Engine
 
-    private func startCurrentTrack(startPosition: TimeInterval) {
+    private func startCurrentTrack(startPosition: TimeInterval, autoPlay: Bool) {
         guard queue.indices.contains(currentIndex) else { return }
         let track = queue[currentIndex]
 
+        // Tear down any previous AVQueuePlayer cleanly so zero duplicate audio instances exist
         if let token = timeObserverToken, let existing = queuePlayer {
             existing.removeTimeObserver(token)
         }
@@ -277,15 +303,18 @@ public final class MusicAudioEngine {
             NotificationCenter.default.removeObserver(stallObserver)
         }
         stallObserver = nil
+        queuePlayer?.pause()
+        queuePlayer?.removeAllItems()
+        queuePlayer = nil
 
         currentTrack = track
         currentTime = max(0, startPosition)
         duration = track.durationSeconds
-        isBuffering = true
+        isBuffering = autoPlay
         errorMessage = nil
         cachedArtworkImage = nil
 
-        configureAudioOnlySession()
+        configureBackgroundAudioSession()
         configureRemoteCommands()
 
         let primaryItem = makeAudioOnlyPlayerItem(for: track)
@@ -302,14 +331,15 @@ public final class MusicAudioEngine {
             player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         }
 
-        player.play()
-        isPlaying = true
+        if autoPlay {
+            player.play()
+            isPlaying = true
+        }
         persistCurrentPosition()
         updateNowPlayingInfo()
         fetchNowPlayingArtwork(for: track)
     }
 
-    /// Pre-loads the next audio track into AVQueuePlayer for gapless audio transitions.
     private func prebufferNextGaplessItem() {
         guard let queuePlayer else { return }
         let items = queuePlayer.items()
@@ -345,11 +375,11 @@ public final class MusicAudioEngine {
         return item
     }
 
-    private func configureAudioOnlySession() {
+    /// Configures AVAudioSession strictly for uninterrupted background & lock-screen audio playback.
+    private func configureBackgroundAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            let category: AVAudioSession.Category = settings.musicBackgroundAudioEnabled ? .playback : .ambient
-            try session.setCategory(category, mode: .default, options: [])
+            try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
         } catch {
             // Handled gracefully on restricted audio routes
@@ -421,11 +451,12 @@ public final class MusicAudioEngine {
 
     private func handleTrackCompleted() {
         if repeatMode == .one {
-            startCurrentTrack(startPosition: 0)
+            startCurrentTrack(startPosition: 0, autoPlay: true)
             return
         }
         guard settings.autoPlayNextInMusic else {
             isPlaying = false
+            updateNowPlayingInfo()
             return
         }
         if currentIndex + 1 < queue.count {
@@ -456,60 +487,64 @@ public final class MusicAudioEngine {
     // MARK: - Lock Screen & Control Center Integration
 
     private func configureRemoteCommands() {
-        guard !remoteCommandsConfigured else { return }
-        remoteCommandsConfigured = true
+        guard remoteCommandTokens.isEmpty else { return }
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
 
         center.playCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
+        let playToken = center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.playCurrent() }
             return .success
         }
 
         center.pauseCommand.isEnabled = true
-        center.pauseCommand.addTarget { [weak self] _ in
+        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.pauseCurrent() }
             return .success
         }
 
         center.togglePlayPauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.togglePlayPause() }
             return .success
         }
 
         center.nextTrackCommand.isEnabled = true
-        center.nextTrackCommand.addTarget { [weak self] _ in
+        let nextToken = center.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.nextTrack() }
             return .success
         }
 
         center.previousTrackCommand.isEnabled = true
-        center.previousTrackCommand.addTarget { [weak self] _ in
+        let prevToken = center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.previousTrack() }
             return .success
         }
 
         center.changePlaybackPositionCommand.isEnabled = true
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
             }
             Task { @MainActor in self?.seek(to: posEvent.positionTime) }
             return .success
         }
+
+        remoteCommandTokens = [
+            (center.playCommand, playToken),
+            (center.pauseCommand, pauseToken),
+            (center.togglePlayPauseCommand, toggleToken),
+            (center.nextTrackCommand, nextToken),
+            (center.previousTrackCommand, prevToken),
+            (center.changePlaybackPositionCommand, seekToken)
+        ]
     }
 
     private func teardownRemoteCommands() {
-        guard remoteCommandsConfigured else { return }
-        remoteCommandsConfigured = false
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.removeTarget(nil)
-        center.pauseCommand.removeTarget(nil)
-        center.togglePlayPauseCommand.removeTarget(nil)
-        center.nextTrackCommand.removeTarget(nil)
-        center.previousTrackCommand.removeTarget(nil)
-        center.changePlaybackPositionCommand.removeTarget(nil)
+        for (command, token) in remoteCommandTokens {
+            command.removeTarget(token)
+        }
+        remoteCommandTokens.removeAll()
     }
 
     private func updateNowPlayingInfo() {
@@ -542,9 +577,32 @@ public final class MusicAudioEngine {
         }
     }
 
-    // MARK: - Interruption & Route Change Resilience
+    // MARK: - Background Persistence, Interruption & Route Change Resilience
 
-    private func observeAudioSessionNotifications() {
+    private func observeAudioSessionAndLifecycleNotifications() {
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.currentTrack != nil else { return }
+                self.persistCurrentPosition()
+                self.updateNowPlayingInfo()
+            }
+        }
+
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.currentTrack != nil else { return }
+                self.updateNowPlayingInfo()
+            }
+        }
+
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil,
@@ -556,14 +614,16 @@ public final class MusicAudioEngine {
             let optionsRaw = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.currentTrack != nil else { return }
                 switch type {
                 case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
                     self.pauseCurrent()
                 case .ended:
-                    if options.contains(.shouldResume), self.currentTrack != nil {
+                    if options.contains(.shouldResume), self.wasPlayingBeforeInterruption {
                         self.playCurrent()
                     }
+                    self.wasPlayingBeforeInterruption = false
                 @unknown default:
                     break
                 }
@@ -580,7 +640,8 @@ public final class MusicAudioEngine {
                   let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
             if reason == .oldDeviceUnavailable {
                 Task { @MainActor [weak self] in
-                    self?.pauseCurrent()
+                    guard let self, self.currentTrack != nil else { return }
+                    self.pauseCurrent()
                 }
             }
         }

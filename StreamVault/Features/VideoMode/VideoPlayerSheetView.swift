@@ -44,7 +44,8 @@ public struct VideoPlayerSheetView: View {
                             YouTubeCompliancePlayerView(
                                 videoID: ytID,
                                 startSeconds: Int(engine.currentTime),
-                                isPlaying: engine.isPlaying
+                                isPlaying: engine.isPlaying,
+                                pauseSignal: engine.youTubePauseSignal
                             )
                         }
                     }
@@ -244,22 +245,6 @@ public struct VideoPlayerSheetView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Captions and subtitles")
 
-                    // PiP button
-                    if engine.isPictureInPicturePossible {
-                        Button {
-                            engine.togglePictureInPicture()
-                        } label: {
-                            Image(systemName: "pip.enter")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .background(.black.opacity(0.45))
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Picture in Picture")
-                    }
-
                     // Quality pill
                     Button {
                         showQualitySheet = true
@@ -417,11 +402,37 @@ public struct VideoPlayerSheetView: View {
                         .foregroundStyle(palette.textSecondary)
                 }
 
+                if let notice = engine.backgroundComplianceNotice {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "pause.circle.fill")
+                            .foregroundStyle(palette.warning)
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer(minLength: 4)
+                        Button {
+                            engine.dismissComplianceNotice()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(12)
+                    .background(palette.elevatedCard)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(palette.warning.opacity(0.45), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
                 if video.sourceKind == .youTubeOfficialEmbed {
                     HStack(spacing: 10) {
                         Image(systemName: "info.circle.fill")
                             .foregroundStyle(palette.accent)
-                        Text("Playing via YouTube's official compliant embed player. Quality, ads, and captions are managed directly by YouTube in foreground Video Mode.")
+                        Text("Playing via YouTube's official compliant player. Quality, ads, and captions are managed directly by YouTube. YouTube videos pause gracefully in the background per YouTube policy (no Picture-in-Picture).")
                             .font(.caption)
                             .foregroundStyle(palette.textSecondary)
                     }
