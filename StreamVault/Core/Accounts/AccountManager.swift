@@ -21,12 +21,12 @@ public final class AccountManager {
     public init(
         defaults: UserDefaults = .standard,
         keychain: KeychainStore = KeychainStore(),
-        oauthService: GoogleOAuthService = GoogleOAuthService(),
+        oauthService: GoogleOAuthService? = nil,
         settings: GlobalSettingsStore
     ) {
         self.defaults = defaults
         self.keychain = keychain
-        self.oauthService = oauthService
+        self.oauthService = oauthService ?? GoogleOAuthService()
         self.settings = settings
 
         if let savedID = defaults.string(forKey: Self.activeProfileKey),
