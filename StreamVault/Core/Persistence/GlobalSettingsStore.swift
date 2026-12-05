@@ -23,6 +23,7 @@ public final class GlobalSettingsStore {
         static let saavanLanguage = "streamvault.config.saavanLanguage"
         static let youtubeAPIKey = "streamvault.config.youtubeAPIKey"
         static let googleOAuthClientID = "streamvault.config.googleOAuthClientID"
+        static let youtubeRegionCode = "streamvault.config.youtubeRegionCode"
     }
 
     private let defaults: UserDefaults
@@ -144,6 +145,27 @@ public final class GlobalSettingsStore {
         didSet { defaults.set(googleOAuthClientID.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.googleOAuthClientID) }
     }
 
+    /// ISO-3166-1 alpha-2 region code for YouTube Trending & Explore (defaults to India "IN").
+    public var youTubeRegionCode: String {
+        didSet {
+            let clean = youTubeRegionCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            defaults.set(clean.count == 2 ? clean : "IN", forKey: Keys.youtubeRegionCode)
+        }
+    }
+
+    public static let supportedRegions: [(code: String, name: String)] = [
+        ("IN", "India"),
+        ("US", "United States"),
+        ("GB", "United Kingdom"),
+        ("CA", "Canada"),
+        ("AU", "Australia"),
+        ("JP", "Japan"),
+        ("KR", "South Korea"),
+        ("DE", "Germany"),
+        ("FR", "France"),
+        ("SG", "Singapore")
+    ]
+
     public static let supportedPlaybackSpeeds: [Float] = [
         0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5
     ]
@@ -221,6 +243,13 @@ public final class GlobalSettingsStore {
 
         let envClientID = Bundle.main.object(forInfoDictionaryKey: "GOOGLE_OAUTH_IOS_CLIENT_ID") as? String ?? ""
         self.googleOAuthClientID = defaults.string(forKey: Keys.googleOAuthClientID) ?? envClientID
+
+        let storedRegion = defaults.string(forKey: Keys.youtubeRegionCode)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if let storedRegion, storedRegion.count == 2 {
+            self.youTubeRegionCode = storedRegion
+        } else {
+            self.youTubeRegionCode = "IN"
+        }
 
         // Ensure restored lastActiveMode is among enabled modes (all stored properties initialized)
         if !self.isModeEnabled(self.lastActiveMode), let firstEnabled = self.enabledModes.first {

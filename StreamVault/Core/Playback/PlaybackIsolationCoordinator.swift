@@ -92,6 +92,11 @@ public final class PlaybackIsolationCoordinator {
             }
         }
 
+        videoEngine.onRestoreFromPictureInPicture = { [weak self] in
+            guard let self, self.currentMode == .video, self.videoEngine.currentVideo != nil else { return }
+            self.isVideoPlayerPresented = true
+        }
+
         musicEngine.onTrackPositionChanged = { [weak self] track, seconds in
             guard let self else { return }
             self.profileStore.recordMusicPlay(

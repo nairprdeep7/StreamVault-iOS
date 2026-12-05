@@ -11,6 +11,13 @@ public final class MediaCatalogRepository {
     public private(set) var popularVideos: [VideoItem] = []
     public private(set) var recentlyDiscoveredVideos: [VideoItem] = []
     public private(set) var videoChannels: [ChannelItem] = []
+    public private(set) var syncedYouTubePlaylists: [MediaPlaylist] = []
+    public private(set) var personalizationSummary: String = ""
+    public private(set) var isVideoFeedConfigured: Bool = true
+    public private(set) var lastVideoRegionCode: String?
+    public private(set) var lastVideoProfileID: String?
+
+    public let recommendationEngine = YouTubeRecommendationEngine()
 
     public private(set) var recommendedTracks: [MusicTrack] = []
     public private(set) var popularTracks: [MusicTrack] = []
@@ -51,58 +58,124 @@ public final class MediaCatalogRepository {
 
     // MARK: - Feed Loading
 
-    public func loadVideoHomeIfNeeded(accessToken: String? = nil, force: Bool = false) async {
-        if !force, let last = lastVideoRefresh, Date().timeIntervalSince(last) < cacheTTL, !recommendedVideos.isEmpty {
+    public func loadVideoHomeIfNeeded(
+        accessToken: String? = nil,
+        profileID: String? = nil,
+        profileStore: ProfileDataStore? = nil,
+        force: Bool = false
+    ) async {
+        let region = settings.youTubeRegionCode
+        if !force,
+           lastVideoRegionCode == region,
+           lastVideoProfileID == profileID,
+           let last = lastVideoRefresh,
+           Date().timeIntervalSince(last) < cacheTTL,
+           !recommendedVideos.isEmpty {
             return
         }
         isLoadingVideoFeed = true
         videoFeedError = nil
         defer { isLoadingVideoFeed = false }
 
-        let apiKey = settings.youTubeAPIKey
-        if !apiKey.isEmpty || (accessToken != nil && !(accessToken?.isEmpty ?? true)) {
-            do {
-                let apiTrending = try await youTubeClient.fetchPopularVideos(
-                    category: .trending,
-                    apiKey: apiKey,
-                    accessToken: accessToken,
-                    maxResults: 16
-                )
-                let builtIn = Self.openMediaVideos
-                if !apiTrending.isEmpty {
-                    self.trendingVideos = apiTrending
-                    self.recommendedVideos = Array(builtIn.prefix(4)) + Array(apiTrending.prefix(8))
-                    self.popularVideos = Array(apiTrending.dropFirst(4)) + Array(builtIn.suffix(4))
-                    self.recentlyDiscoveredVideos = Array((builtIn + apiTrending).reversed().prefix(8))
-                    self.lastVideoRefresh = .now
-                    return
-                }
-            } catch {
-                self.videoFeedError = error.localizedDescription
-            }
+        let apiKey = settings.youTubeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasAuth = !apiKey.isEmpty || (accessToken != nil && !(accessToken?.isEmpty ?? true))
+        self.isVideoFeedConfigured = hasAuth
+
+        guard hasAuth else {
+            // Strictly zero default/sample/placeholder videos on Home
+            self.recommendedVideos = []
+            self.trendingVideos = []
+            self.popularVideos = []
+            self.recentlyDiscoveredVideos = []
+            self.videoChannels = []
+            self.syncedYouTubePlaylists = []
+            self.personalizationSummary = ""
+            self.videoFeedError = nil
+            return
         }
 
-        // Seamless authorised open-media HLS fallback (always playable natively with real ABR)
-        seedVideoFeedsFromBuiltIn()
-        self.lastVideoRefresh = .now
-    }
+        let pid = profileID ?? "profile_primary"
+        let watchHistory = profileStore?.fetchWatchHistory(for: pid) ?? []
+        let searchHistory = profileStore?.fetchSearchHistory(for: pid, mode: .video) ?? []
+        let localSubs = (profileStore?.fetchSubscriptions(for: pid, musicOnly: false) ?? []).map { rec in
+            ChannelItem(
+                id: rec.channelID,
+                name: rec.channelName,
+                handle: rec.handle,
+                avatarURL: URL(string: rec.avatarURLString) ?? URL(string: "https://www.youtube.com/favicon.ico")!,
+                subscriberCountText: rec.subscriberCountText,
+                descriptionText: rec.descriptionText,
+                isMusicCreator: false
+            )
+        }
 
-    public func loadVideos(for category: VideoCategory, accessToken: String? = nil) async -> [VideoItem] {
-        let apiKey = settings.youTubeAPIKey
-        if !apiKey.isEmpty || (accessToken != nil && !(accessToken?.isEmpty ?? true)) {
-            if let remote = try? await youTubeClient.fetchPopularVideos(
-                category: category,
+        do {
+            let result = try await recommendationEngine.buildPersonalizedFeed(
+                client: youTubeClient,
                 apiKey: apiKey,
                 accessToken: accessToken,
-                maxResults: 15
-            ), !remote.isEmpty {
-                return remote
+                regionCode: region,
+                profileID: pid,
+                inAppWatchTitles: watchHistory.map(\.title),
+                inAppWatchChannelIDs: watchHistory.map(\.channelID),
+                inAppWatchChannelNames: watchHistory.map(\.channelName),
+                inAppWatchVideoIDs: Set(watchHistory.map(\.videoID)),
+                inAppSearchQueries: searchHistory.map(\.query),
+                localSubscribedChannels: localSubs
+            )
+
+            self.recommendedVideos = result.recommendedVideos
+            self.trendingVideos = result.trendingVideos
+            self.popularVideos = Array(result.trendingVideos.dropFirst(4))
+            self.recentlyDiscoveredVideos = result.recentlyDiscoveredVideos
+            self.videoChannels = result.recommendedChannels
+            self.personalizationSummary = result.summaryText
+            self.lastVideoRegionCode = region
+            self.lastVideoProfileID = profileID
+            self.lastVideoRefresh = .now
+
+            if let accessToken, !accessToken.isEmpty {
+                self.syncedYouTubePlaylists = (try? await youTubeClient.fetchUserPlaylists(accessToken: accessToken)) ?? []
             }
+        } catch {
+            self.videoFeedError = error.localizedDescription
+            self.recommendedVideos = []
+            self.trendingVideos = []
+            self.popularVideos = []
+            self.recentlyDiscoveredVideos = []
+            self.videoChannels = []
         }
-        let all = allKnownVideos
-        if category == .trending { return all }
-        let filtered = all.filter { $0.category == category }
-        return filtered.isEmpty ? all : filtered
+    }
+
+    public func loadVideos(
+        for category: VideoCategory,
+        regionCode: String? = nil,
+        accessToken: String? = nil
+    ) async throws -> [VideoItem] {
+        let apiKey = settings.youTubeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty || (accessToken != nil && !(accessToken?.isEmpty ?? true)) else {
+            throw YouTubeAPIError.missingAPIKey
+        }
+        let targetRegion = regionCode ?? settings.youTubeRegionCode
+        let remote = try await youTubeClient.fetchPopularVideos(
+            category: category,
+            regionCode: targetRegion,
+            apiKey: apiKey,
+            accessToken: accessToken,
+            maxResults: 24
+        )
+        if !remote.isEmpty {
+            return remote
+        }
+        // If a specific category chart is sparse in a region, dynamically query YouTube Data API search + hydrate
+        return try await youTubeClient.searchVideos(
+            query: "\(category.rawValue) trending",
+            sort: .relevance,
+            regionCode: targetRegion,
+            apiKey: apiKey,
+            accessToken: accessToken,
+            maxResults: 20
+        )
     }
 
     public func loadMusicTracks(for category: MusicCategory) async -> [MusicTrack] {
@@ -325,7 +398,7 @@ public final class MediaCatalogRepository {
         case .duration: matchedVideos.sort { $0.durationSeconds > $1.durationSeconds }
         }
 
-        let matchedPlaylists = builtInVideoPlaylists.filter {
+        let matchedPlaylists = syncedYouTubePlaylists.filter {
             $0.title.localizedCaseInsensitiveContains(trimmed)
                 || $0.subtitle.localizedCaseInsensitiveContains(trimmed)
         }
@@ -453,7 +526,7 @@ public final class MediaCatalogRepository {
 
     public var allKnownVideos: [VideoItem] {
         var seen = Set<String>()
-        return (recommendedVideos + trendingVideos + popularVideos + Self.openMediaVideos).filter {
+        return (recommendedVideos + trendingVideos + popularVideos + recentlyDiscoveredVideos).filter {
             seen.insert($0.id).inserted
         }
     }
@@ -466,43 +539,16 @@ public final class MediaCatalogRepository {
     }
 
     public var builtInVideoPlaylists: [MediaPlaylist] {
-        [
-            MediaPlaylist(
-                id: "vpl_cinema_hdr",
-                title: "Open Cinema Showcase",
-                subtitle: "Multi-bitrate HLS master films in crisp native playback",
-                artworkURL: URL(string: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/TearsOfSteel.jpg")!,
-                mode: .video,
-                itemCount: 4,
-                videoItems: Array(Self.openMediaVideos.prefix(4))
-            ),
-            MediaPlaylist(
-                id: "vpl_tech_edu",
-                title: "Engineering & Innovation",
-                subtitle: "Architecture deep dives, streaming benchmarks, and creative tech",
-                artworkURL: URL(string: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/BigBuckBunny.jpg")!,
-                mode: .video,
-                itemCount: 4,
-                videoItems: Array(Self.openMediaVideos.suffix(4))
-            )
-        ]
+        syncedYouTubePlaylists
     }
 
-    // MARK: - Built-in Authorised Open-Media Catalog (Real Playable HLS Video & Audio-Only Streams)
+    // MARK: - Built-in Authorised Open-Media Catalog (Music Mode starter fallback only; Video Mode is 100% dynamic YouTube API)
 
     private func seedBuiltInAuthorisedCatalog() {
-        self.videoChannels = Self.builtInVideoChannels
+        // Video Mode starts strictly empty — zero hardcoded/sample videos or channels
+        self.videoChannels = []
         self.musicChannels = Self.builtInMusicChannels
-        seedVideoFeedsFromBuiltIn()
         seedMusicFeedsFromBuiltIn()
-    }
-
-    private func seedVideoFeedsFromBuiltIn() {
-        let list = Self.openMediaVideos
-        self.recommendedVideos = list
-        self.trendingVideos = Array(list.reversed())
-        self.popularVideos = [list[0], list[2], list[4], list[1], list[5], list[3], list[6], list[7]]
-        self.recentlyDiscoveredVideos = Array(list.suffix(5))
     }
 
     private func seedMusicFeedsFromBuiltIn() {

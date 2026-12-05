@@ -1,3 +1,4 @@
+import AVKit
 import XCTest
 @testable import StreamVault
 
@@ -93,15 +94,15 @@ final class PlaybackIsolationTests: XCTestCase {
         XCTAssertEqual(settings2.lastActiveMode, .music)
     }
 
-    func testPictureInPictureIsStrictlyDisabled() {
+    func testPictureInPictureSupportMatchesAVKitCapability() {
         let settings = GlobalSettingsStore(defaults: defaults)
         let network = NetworkMonitor()
         let videoEngine = VideoPlayerEngine(settings: settings, networkMonitor: network)
 
-        XCTAssertFalse(videoEngine.isPictureInPictureSupported, "Picture-in-Picture must never activate")
+        XCTAssertEqual(videoEngine.isPictureInPictureSupported, AVPictureInPictureController.isPictureInPictureSupported())
     }
 
-    func testAuthorisedVideoDetachesSurfaceForBackgroundAudioAndReattachesWithoutRestart() {
+    func testAuthorisedVideoPreservesPlayerOnBackgroundForPiPAndForegroundRestore() {
         let settings = GlobalSettingsStore(defaults: defaults)
         let network = NetworkMonitor()
         let videoEngine = VideoPlayerEngine(settings: settings, networkMonitor: network)
@@ -110,7 +111,6 @@ final class PlaybackIsolationTests: XCTestCase {
         videoEngine.load(video: hlsVideo, startPosition: 95, autoPlay: true)
 
         videoEngine.handleEnterBackground()
-        XCTAssertTrue(videoEngine.isVideoSurfaceDetachedForBackground)
         XCTAssertEqual(videoEngine.currentVideo?.id, hlsVideo.id)
         XCTAssertNil(videoEngine.backgroundComplianceNotice)
 
@@ -119,7 +119,7 @@ final class PlaybackIsolationTests: XCTestCase {
         XCTAssertEqual(videoEngine.currentVideo?.id, hlsVideo.id)
     }
 
-    func testYouTubeVideoPausesGracefullyInBackgroundWithComplianceNotice() {
+    func testYouTubeVideoPreservesPlaybackForNativePiPInBackground() {
         let settings = GlobalSettingsStore(defaults: defaults)
         let network = NetworkMonitor()
         let videoEngine = VideoPlayerEngine(settings: settings, networkMonitor: network)
@@ -133,7 +133,7 @@ final class PlaybackIsolationTests: XCTestCase {
             durationSeconds: 300,
             viewCountText: "1M views",
             publishedAt: .now,
-            descriptionText: "Official YouTube video",
+            descriptionText: "Official YouTube video description kept in model",
             category: .technology,
             sourceKind: .youTubeOfficialEmbed,
             masterStreamURL: nil,
@@ -142,11 +142,91 @@ final class PlaybackIsolationTests: XCTestCase {
 
         videoEngine.load(video: ytVideo, startPosition: 42, autoPlay: true)
         XCTAssertTrue(videoEngine.isPlaying)
+        XCTAssertEqual(ytVideo.descriptionText, "Official YouTube video description kept in model")
 
         videoEngine.handleEnterBackground()
-        XCTAssertFalse(videoEngine.isPlaying, "YouTube embed must pause gracefully in background")
-        XCTAssertNotNil(videoEngine.backgroundComplianceNotice)
-        XCTAssertEqual(videoEngine.youTubePauseSignal, 1)
+        XCTAssertTrue(videoEngine.isPlaying, "YouTube embed stays active so iOS native PiP can continue seamlessly")
+        XCTAssertEqual(videoEngine.currentVideo?.id, ytVideo.id)
+    }
+
+    func testVideoHomeStartsWithZeroHardcodedPlaceholderVideosAndDefaultsToIndiaRegion() {
+        let settings = GlobalSettingsStore(defaults: defaults)
+        XCTAssertEqual(settings.youTubeRegionCode, "IN")
+
+        let repo = MediaCatalogRepository(settings: settings)
+        XCTAssertTrue(repo.recommendedVideos.isEmpty, "Home must not contain hardcoded sample videos")
+        XCTAssertTrue(repo.trendingVideos.isEmpty, "Trending must not contain hardcoded sample videos")
+        XCTAssertTrue(repo.videoChannels.isEmpty, "Video channels must not contain hardcoded samples")
+    }
+
+    func testRecommendationEngineParsesGoogleTakeoutAndScoresAffinity() throws {
+        let engine = YouTubeRecommendationEngine(defaults: defaults)
+        let sampleTakeout = """
+        [
+          {
+            "header": "YouTube",
+            "title": "Watched SwiftUI Performance Deep Dive",
+            "subtitles": [{ "name": "iOS Engineering Hub" }]
+          },
+          {
+            "header": "YouTube",
+            "title": "Searched for Indian classical fusion live"
+          }
+        ]
+        """.data(using: .utf8)!
+
+        let signals = try engine.importTakeoutJSON(data: sampleTakeout, for: "profile_primary")
+        XCTAssertEqual(signals.importedWatchCount, 1)
+        XCTAssertEqual(signals.importedSearchCount, 1)
+        XCTAssertTrue(signals.topChannelNames.contains("iOS Engineering Hub"))
+        XCTAssertTrue(signals.recentSearchQueries.contains("Indian classical fusion live"))
+
+        let preferred = VideoItem(
+            id: "yt_pref",
+            title: "SwiftUI Animation Masterclass",
+            channelID: "UC_pref",
+            channelName: "iOS Engineering Hub",
+            thumbnailURL: URL(string: "https://i.ytimg.com/vi/abc/hqdefault.jpg")!,
+            durationSeconds: 600,
+            viewCountText: "500K views",
+            publishedAt: .now,
+            descriptionText: "",
+            category: .technology,
+            sourceKind: .youTubeOfficialEmbed,
+            youTubeVideoID: "abc"
+        )
+        let unrelated = VideoItem(
+            id: "yt_other",
+            title: "Random Cooking Vlog",
+            channelID: "UC_other",
+            channelName: "Unrelated Channel",
+            thumbnailURL: URL(string: "https://i.ytimg.com/vi/def/hqdefault.jpg")!,
+            durationSeconds: 600,
+            viewCountText: "500K views",
+            publishedAt: .now,
+            descriptionText: "",
+            category: .entertainment,
+            sourceKind: .youTubeOfficialEmbed,
+            youTubeVideoID: "def"
+        )
+
+        let sPref = YouTubeRecommendationEngine.score(
+            video: preferred,
+            channelWeights: [:],
+            channelNameWeights: ["ios engineering hub": 4.5],
+            keywordWeights: ["swiftui": 3.0],
+            watchedIDs: [],
+            likedIDs: []
+        )
+        let sOther = YouTubeRecommendationEngine.score(
+            video: unrelated,
+            channelWeights: [:],
+            channelNameWeights: ["ios engineering hub": 4.5],
+            keywordWeights: ["swiftui": 3.0],
+            watchedIDs: [],
+            likedIDs: []
+        )
+        XCTAssertGreaterThan(sPref, sOther)
     }
 
     func testMusicRestorePausedTrackPreservesQueueAndPositionAfterColdLaunch() {

@@ -31,14 +31,21 @@ public struct RootContainerView: View {
                     }
                 }
 
-                // Mode-isolated floating mini-player (strictly never cross-mode)
+                // Mode-isolated floating mini-player + live PiP anchor (keeps system PiP alive when navigating away)
                 if playback.currentMode == .video,
                    playback.videoEngine.currentVideo != nil,
                    !playback.isVideoPlayerPresented {
-                    VideoMiniPlayerBar()
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 8)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    ZStack {
+                        PersistentVideoPiPAnchorView(engine: playback.videoEngine)
+                            .frame(width: 1, height: 1)
+                            .opacity(0.01)
+                            .allowsHitTesting(false)
+
+                        VideoMiniPlayerBar()
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if playback.currentMode == .music,
                           playback.musicEngine.currentTrack != nil {
                     MusicMiniPlayerBar()

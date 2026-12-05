@@ -19,6 +19,7 @@
 		2B9768184F12B45BDD1549FA /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FAE0ED7931C6F8C57A8A7C2 /* NetworkMonitor.swift */; };
 		A45EAFF987373E46C9A84074 /* SaavanAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2514C717FC1A5B7DD6FB5E54 /* SaavanAPIClient.swift */; };
 		AE23B6860167F881435D4165 /* YouTubeDataAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C675B4C1E1953588D4FF08B /* YouTubeDataAPIClient.swift */; };
+		B667094BF079AEFB789C3564 /* YouTubeRecommendationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FEE043DEC5B3E52DAD5369C /* YouTubeRecommendationEngine.swift */; };
 		CB414D84913280657D08EAA4 /* GlobalSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4891BD6EF3CCDB7FA75C5BE1 /* GlobalSettingsStore.swift */; };
 		472A4EE9417D3F6BFD263768 /* PersistenceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFC6FF6C7DBEC9BE5FB0A576 /* PersistenceModels.swift */; };
 		8960E5616BD01242FE076FE8 /* ProfileDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FEEB4F709E086BB3E438FEF /* ProfileDataStore.swift */; };
@@ -90,6 +91,7 @@
 		9FAE0ED7931C6F8C57A8A7C2 /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NetworkMonitor.swift"; path = "StreamVault/Core/Networking/NetworkMonitor.swift"; sourceTree = SOURCE_ROOT; };
 		2514C717FC1A5B7DD6FB5E54 /* SaavanAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SaavanAPIClient.swift"; path = "StreamVault/Core/Networking/SaavanAPIClient.swift"; sourceTree = SOURCE_ROOT; };
 		6C675B4C1E1953588D4FF08B /* YouTubeDataAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "YouTubeDataAPIClient.swift"; path = "StreamVault/Core/Networking/YouTubeDataAPIClient.swift"; sourceTree = SOURCE_ROOT; };
+		3FEE043DEC5B3E52DAD5369C /* YouTubeRecommendationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "YouTubeRecommendationEngine.swift"; path = "StreamVault/Core/Networking/YouTubeRecommendationEngine.swift"; sourceTree = SOURCE_ROOT; };
 		4891BD6EF3CCDB7FA75C5BE1 /* GlobalSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GlobalSettingsStore.swift"; path = "StreamVault/Core/Persistence/GlobalSettingsStore.swift"; sourceTree = SOURCE_ROOT; };
 		FFC6FF6C7DBEC9BE5FB0A576 /* PersistenceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PersistenceModels.swift"; path = "StreamVault/Core/Persistence/PersistenceModels.swift"; sourceTree = SOURCE_ROOT; };
 		6FEEB4F709E086BB3E438FEF /* ProfileDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ProfileDataStore.swift"; path = "StreamVault/Core/Persistence/ProfileDataStore.swift"; sourceTree = SOURCE_ROOT; };
@@ -192,6 +194,7 @@
 				9FAE0ED7931C6F8C57A8A7C2 /* NetworkMonitor.swift */,
 				2514C717FC1A5B7DD6FB5E54 /* SaavanAPIClient.swift */,
 				6C675B4C1E1953588D4FF08B /* YouTubeDataAPIClient.swift */,
+				3FEE043DEC5B3E52DAD5369C /* YouTubeRecommendationEngine.swift */,
 				4891BD6EF3CCDB7FA75C5BE1 /* GlobalSettingsStore.swift */,
 				FFC6FF6C7DBEC9BE5FB0A576 /* PersistenceModels.swift */,
 				6FEEB4F709E086BB3E438FEF /* ProfileDataStore.swift */,
@@ -362,6 +365,7 @@
 				2B9768184F12B45BDD1549FA /* NetworkMonitor.swift */,
 				A45EAFF987373E46C9A84074 /* SaavanAPIClient.swift */,
 				AE23B6860167F881435D4165 /* YouTubeDataAPIClient.swift */,
+				B667094BF079AEFB789C3564 /* YouTubeRecommendationEngine.swift */,
 				CB414D84913280657D08EAA4 /* GlobalSettingsStore.swift */,
 				472A4EE9417D3F6BFD263768 /* PersistenceModels.swift */,
 				8960E5616BD01242FE076FE8 /* ProfileDataStore.swift */,

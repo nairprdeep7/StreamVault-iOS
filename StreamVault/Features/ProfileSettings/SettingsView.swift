@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Comprehensive Settings interface organized into:
 /// Appearance, Playback, Video Quality, History, Privacy, and Accounts & API.
@@ -16,6 +17,8 @@ public struct SettingsView: View {
     @State private var saavanStatusText: String?
     @State private var isTestingSaavan: Bool = false
     @State private var appIconNotice: String?
+    @State private var showTakeoutImporter: Bool = false
+    @State private var takeoutStatusText: String?
 
     public init() {}
 
@@ -276,8 +279,14 @@ public struct SettingsView: View {
                                 Button(state.isAuthorized ? "Re-Authorize OAuth" : "Authorize Google Access") {
                                     Task {
                                         await env.accountManager.authorizeProfile(account)
-                                        if let token = await env.accountManager.validAccessToken(for: env.accountManager.activeProfile) {
-                                            await env.catalog.loadVideoHomeIfNeeded(accessToken: token, force: true)
+                                        let active = env.accountManager.activeProfile
+                                        if let token = await env.accountManager.validAccessToken(for: active) {
+                                            await env.catalog.loadVideoHomeIfNeeded(
+                                                accessToken: token,
+                                                profileID: active.id,
+                                                profileStore: env.profileStore,
+                                                force: true
+                                            )
                                         }
                                     }
                                 }
@@ -303,6 +312,46 @@ public struct SettingsView: View {
                     .padding(.vertical, 4)
                     .listRowBackground(palette.card)
                 }
+
+                Picker("YouTube Trending & Explore Region", selection: $settings.youTubeRegionCode) {
+                    ForEach(GlobalSettingsStore.supportedRegions, id: \.code) { region in
+                        Text("\(region.name) (\(region.code))").tag(region.code)
+                    }
+                }
+                .listRowBackground(palette.card)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    let takeout = env.catalog.recommendationEngine.loadTakeoutSignals(for: profile.id)
+                    Text("Cross-Device YouTube Personalisation (Google Takeout)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Text(takeout.hasData
+                         ? "Imported \(takeout.importedWatchCount) watched videos & \(takeout.importedSearchCount) searches for \(profile.displayName)."
+                         : "Import watch-history.json or search-history.json from Google Takeout to personalise Home across iPhone, Desktop & other devices.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                    HStack(spacing: 12) {
+                        Button("Import Takeout JSON") {
+                            showTakeoutImporter = true
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+
+                        if takeout.hasData {
+                            Button("Clear Imported Signals", role: .destructive) {
+                                env.catalog.recommendationEngine.clearTakeoutSignals(for: profile.id)
+                                takeoutStatusText = "Cleared Takeout signals"
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+                    if let takeoutStatusText {
+                        Text(takeoutStatusText)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.success)
+                    }
+                }
+                .listRowBackground(palette.card)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("YouTube Data API v3 Key (Optional)")
@@ -368,7 +417,7 @@ public struct SettingsView: View {
                 HStack {
                     Text("App Name")
                     Spacer()
-                    Text("REy. (v2.3.1)")
+                    Text("REy. (v2.4.0)")
                         .foregroundStyle(palette.textSecondary)
                 }
                 .listRowBackground(palette.card)
@@ -376,7 +425,7 @@ public struct SettingsView: View {
                 HStack {
                     Text("Architecture")
                     Spacer()
-                    Text("SwiftUI • AVFoundation • SwiftData")
+                    Text("SwiftUI • AVFoundation • AVKit • SwiftData")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -392,9 +441,9 @@ public struct SettingsView: View {
                 .listRowBackground(palette.card)
 
                 HStack {
-                    Text("Picture-in-Picture")
+                    Text("Video Picture-in-Picture")
                     Spacer()
-                    Text("Disabled")
+                    Text("Enabled (iOS Native)")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -428,6 +477,36 @@ public struct SettingsView: View {
                 env.profileStore.clearAllData(for: AccountProfile.guest.id)
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .fileImporter(
+            isPresented: $showTakeoutImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    let imported = try env.catalog.recommendationEngine.importTakeoutJSON(data: data, for: profile.id)
+                    takeoutStatusText = "Imported \(imported.importedWatchCount) watches & \(imported.importedSearchCount) searches ✓"
+                    Task {
+                        let token = await env.accountManager.validAccessToken(for: profile)
+                        await env.catalog.loadVideoHomeIfNeeded(
+                            accessToken: token,
+                            profileID: profile.id,
+                            profileStore: env.profileStore,
+                            force: true
+                        )
+                    }
+                } catch {
+                    takeoutStatusText = error.localizedDescription
+                }
+            case .failure(let error):
+                takeoutStatusText = error.localizedDescription
+            }
         }
     }
 }

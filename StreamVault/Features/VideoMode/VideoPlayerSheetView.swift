@@ -43,10 +43,10 @@ public struct VideoPlayerSheetView: View {
                             NativeAVPlayerSurface(engine: engine)
                         } else if let ytID = video.youTubeVideoID {
                             YouTubeCompliancePlayerView(
+                                host: engine.youTubeHost,
                                 videoID: ytID,
                                 startSeconds: Int(engine.currentTime),
-                                isPlaying: engine.isPlaying,
-                                pauseSignal: engine.youTubePauseSignal
+                                isPlaying: engine.isPlaying
                             )
                         }
                     }
@@ -152,6 +152,7 @@ public struct VideoPlayerSheetView: View {
                                     if value.translation.width > 90 || value.predictedEndTranslation.width > 160 {
                                         withAnimation(.easeOut(duration: 0.18)) {
                                             edgeSwipeOffset = 0
+                                            engine.startPictureInPictureIfPlaying()
                                             env.playback.isVideoPlayerPresented = false
                                         }
                                     } else {
@@ -246,6 +247,7 @@ public struct VideoPlayerSheetView: View {
                     if isLandscapeFullScreen {
                         isLandscapeFullScreen = false
                     } else {
+                        engine.startPictureInPictureIfPlaying()
                         env.playback.isVideoPlayerPresented = false
                     }
                 } label: {
@@ -260,6 +262,22 @@ public struct VideoPlayerSheetView: View {
                 .accessibilityLabel("Minimize video player")
 
                 Spacer()
+
+                // Native iOS System Picture-in-Picture button (only shown when supported by iOS)
+                if engine.isPictureInPictureSupported {
+                    Button {
+                        engine.togglePictureInPicture()
+                    } label: {
+                        Image(systemName: engine.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(engine.isPictureInPictureActive ? palette.accent : .black.opacity(0.55))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(engine.isPictureInPictureActive ? "Exit Picture in Picture" : "Enter Picture in Picture")
+                }
 
                 if engine.currentVideo?.sourceKind == .nativeAuthorisedHLS {
                     // Captions toggle
@@ -459,20 +477,8 @@ public struct VideoPlayerSheetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
-                if video.sourceKind == .youTubeOfficialEmbed {
-                    HStack(spacing: 10) {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(palette.accent)
-                        Text("Playing via YouTube's official compliant player. Quality, ads, and captions are managed directly by YouTube. YouTube videos pause gracefully in the background per YouTube policy (no Picture-in-Picture).")
-                            .font(.caption)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .padding(12)
-                    .background(palette.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-
-                // Channel bar (Subscribe only — NO Join, NO Notifications, NO Download, NO Like)
+                // Channel bar (Subscribe only — NO Join, NO Notifications, NO Download, NO Like;
+                // video description intentionally excluded from UI while preserved in VideoItem API model)
                 HStack(spacing: 12) {
                     CachedAsyncImage(url: video.channelAvatarURL) {
                         Circle().fill(palette.accentSubtle)
@@ -516,9 +522,29 @@ public struct VideoPlayerSheetView: View {
                 .background(palette.card)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                // Quick action pills (Auto Play ON/OFF, Quality, Speed, Captions, Playlist, Mode Switch)
+                // Quick action pills (Picture-in-Picture, Auto Play ON/OFF, Quality, Speed, Captions, Playlist, Mode Switch)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
+                        if engine.isPictureInPictureSupported {
+                            Button {
+                                engine.togglePictureInPicture()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: engine.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                                        .font(.caption.weight(.semibold))
+                                    Text(engine.isPictureInPictureActive ? "Exit PiP" : "Picture-in-Picture")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(engine.isPictureInPictureActive ? .white : palette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(engine.isPictureInPictureActive ? palette.accent : palette.card)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(engine.isPictureInPictureActive ? palette.accent : palette.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         Button {
                             env.settings.videoAutoPlayNext.toggle()
                         } label: {
@@ -565,27 +591,15 @@ public struct VideoPlayerSheetView: View {
                     }
                 }
 
-                if !video.descriptionText.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("About this video")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.textPrimary)
-                        Text(video.descriptionText)
-                            .font(.footnote)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-
+                // Video description intentionally omitted from player UI (retained in API model only).
                 // Up Next
-                let upNext = env.catalog.allKnownVideos.filter { $0.id != video.id }.prefix(5)
-                SectionHeaderRow(title: "Up Next")
-                ForEach(Array(upNext)) { nextVideo in
-                    VideoFeedCard(video: nextVideo) {
-                        env.playback.playVideo(nextVideo)
+                let upNext = env.catalog.allKnownVideos.filter { $0.id != video.id }.prefix(6)
+                if !upNext.isEmpty {
+                    SectionHeaderRow(title: "Up Next")
+                    ForEach(Array(upNext)) { nextVideo in
+                        VideoFeedCard(video: nextVideo) {
+                            env.playback.playVideo(nextVideo)
+                        }
                     }
                 }
             }

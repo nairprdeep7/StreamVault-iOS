@@ -11,11 +11,11 @@ public enum YouTubeAPIError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            return "YouTube Data API v3 key not configured."
+            return "Sign in with Google or add a YouTube Data API v3 key in Settings to load live YouTube videos."
         case .unauthorized:
             return "Your Google OAuth session expired. Re-authorize this profile in Profile → Accounts."
         case .quotaExceeded:
-            return "YouTube Data API daily quota limit reached. Showing open-media catalog instead."
+            return "YouTube Data API daily quota limit reached. Please retry later."
         case .networkUnavailable:
             return "No internet connection available."
         case .serverError(let code, let message):
@@ -39,15 +39,17 @@ public actor YouTubeDataAPIClient {
 
     public func fetchPopularVideos(
         category: VideoCategory,
+        regionCode: String = "IN",
         apiKey: String,
         accessToken: String? = nil,
-        maxResults: Int = 20
+        maxResults: Int = 25
     ) async throws -> [VideoItem] {
+        let safeRegion = regionCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         var items: [URLQueryItem] = [
             URLQueryItem(name: "part", value: "snippet,contentDetails,statistics"),
             URLQueryItem(name: "chart", value: "mostPopular"),
-            URLQueryItem(name: "regionCode", value: Locale.current.region?.identifier ?? "US"),
-            URLQueryItem(name: "maxResults", value: String(min(maxResults, 30)))
+            URLQueryItem(name: "regionCode", value: safeRegion.count == 2 ? safeRegion : "IN"),
+            URLQueryItem(name: "maxResults", value: String(min(maxResults, 35)))
         ]
         if let catID = category.youTubeCategoryID {
             items.append(URLQueryItem(name: "videoCategoryId", value: catID))
@@ -60,6 +62,7 @@ public actor YouTubeDataAPIClient {
     public func searchVideos(
         query: String,
         sort: SearchSortOption,
+        regionCode: String? = nil,
         apiKey: String,
         accessToken: String? = nil,
         maxResults: Int = 25
@@ -71,7 +74,7 @@ public actor YouTubeDataAPIClient {
         case .duration: order = "viewCount"
         }
 
-        let searchItems = [
+        var searchItems = [
             URLQueryItem(name: "part", value: "snippet"),
             URLQueryItem(name: "type", value: "video"),
             URLQueryItem(name: "videoEmbeddable", value: "true"),
@@ -79,18 +82,32 @@ public actor YouTubeDataAPIClient {
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "maxResults", value: String(min(maxResults, 25)))
         ]
+        if let regionCode, regionCode.count == 2 {
+            searchItems.append(URLQueryItem(name: "regionCode", value: regionCode.uppercased()))
+        }
         let searchData = try await sendGET(path: "/search", queryItems: searchItems, apiKey: apiKey, accessToken: accessToken)
         let searchResp = try decode(YTSearchListResponse.self, from: searchData)
         let ids = searchResp.items.compactMap(\.id.videoId)
         guard !ids.isEmpty else { return [] }
 
+        return try await hydrateVideos(ids: ids, fallbackCategory: .trending, apiKey: apiKey, accessToken: accessToken)
+    }
+
+    public func hydrateVideos(
+        ids: [String],
+        fallbackCategory: VideoCategory,
+        apiKey: String,
+        accessToken: String? = nil
+    ) async throws -> [VideoItem] {
+        let uniqueIDs = Array(NSOrderedSet(array: ids).compactMap { $0 as? String }.prefix(50))
+        guard !uniqueIDs.isEmpty else { return [] }
         let detailsItems = [
             URLQueryItem(name: "part", value: "snippet,contentDetails,statistics"),
-            URLQueryItem(name: "id", value: ids.joined(separator: ","))
+            URLQueryItem(name: "id", value: uniqueIDs.joined(separator: ","))
         ]
         let detailsData = try await sendGET(path: "/videos", queryItems: detailsItems, apiKey: apiKey, accessToken: accessToken)
         let detailsResp = try decode(YTVideosListResponse.self, from: detailsData)
-        return detailsResp.items.compactMap { mapVideo($0, fallbackCategory: .trending) }
+        return detailsResp.items.compactMap { mapVideo($0, fallbackCategory: fallbackCategory) }
     }
 
     public func searchChannels(
@@ -134,7 +151,7 @@ public actor YouTubeDataAPIClient {
         let items = [
             URLQueryItem(name: "part", value: "snippet"),
             URLQueryItem(name: "mine", value: "true"),
-            URLQueryItem(name: "order", value: "alphabetical"),
+            URLQueryItem(name: "order", value: "relevance"),
             URLQueryItem(name: "maxResults", value: String(min(maxResults, 50)))
         ]
         let data = try await sendGET(path: "/subscriptions", queryItems: items, apiKey: "", accessToken: accessToken)
@@ -152,10 +169,112 @@ public actor YouTubeDataAPIClient {
                 name: sub.snippet.title,
                 handle: "@\(sub.snippet.title.lowercased().replacingOccurrences(of: " ", with: ""))",
                 avatarURL: avatarURL,
-                subscriberCountText: "YouTube Channel",
+                subscriberCountText: "Subscribed Channel",
                 descriptionText: sub.snippet.description,
                 isMusicCreator: isMusic
             )
+        }
+    }
+
+    /// Official cross-device liked videos signal for the signed-in Google account.
+    public func fetchLikedVideos(
+        accessToken: String,
+        maxResults: Int = 25
+    ) async throws -> [VideoItem] {
+        let items = [
+            URLQueryItem(name: "part", value: "snippet,contentDetails,statistics"),
+            URLQueryItem(name: "myRating", value: "like"),
+            URLQueryItem(name: "maxResults", value: String(min(maxResults, 30)))
+        ]
+        let data = try await sendGET(path: "/videos", queryItems: items, apiKey: "", accessToken: accessToken)
+        let resp = try decode(YTVideosListResponse.self, from: data)
+        return resp.items.compactMap { mapVideo($0, fallbackCategory: .trending) }
+    }
+
+    /// Official cross-device activity signal (`activities?mine=true`) capturing recent channel/video engagement.
+    public func fetchMyActivityVideoIDs(
+        accessToken: String,
+        maxResults: Int = 25
+    ) async throws -> [String] {
+        let items = [
+            URLQueryItem(name: "part", value: "contentDetails"),
+            URLQueryItem(name: "mine", value: "true"),
+            URLQueryItem(name: "maxResults", value: String(min(maxResults, 30)))
+        ]
+        let data = try await sendGET(path: "/activities", queryItems: items, apiKey: "", accessToken: accessToken)
+        let resp = try decode(YTActivityListResponse.self, from: data)
+        var ids: [String] = []
+        for item in resp.items {
+            if let v = item.contentDetails?.like?.resourceId?.videoId { ids.append(v) }
+            if let v = item.contentDetails?.upload?.videoId { ids.append(v) }
+            if let v = item.contentDetails?.playlistItem?.resourceId?.videoId { ids.append(v) }
+            if let v = item.contentDetails?.recommendation?.resourceId?.videoId { ids.append(v) }
+        }
+        return ids
+    }
+
+    /// Fetches recent long-form uploads from subscribed channels using official `channels` + `playlistItems` + `videos`.
+    public func fetchRecentUploads(
+        forChannelIDs channelIDs: [String],
+        apiKey: String,
+        accessToken: String? = nil,
+        maxChannels: Int = 6,
+        videosPerChannel: Int = 4
+    ) async throws -> [VideoItem] {
+        let chosen = Array(channelIDs.prefix(maxChannels))
+        guard !chosen.isEmpty else { return [] }
+
+        let chItems = [
+            URLQueryItem(name: "part", value: "contentDetails,snippet"),
+            URLQueryItem(name: "id", value: chosen.joined(separator: ","))
+        ]
+        let chData = try await sendGET(path: "/channels", queryItems: chItems, apiKey: apiKey, accessToken: accessToken)
+        let chResp = try decode(YTChannelListResponse.self, from: chData)
+
+        var uploadVideoIDs: [String] = []
+        var avatarByChannelID: [String: URL] = [:]
+
+        for ch in chResp.items {
+            if let thumb = ch.snippet?.thumbnails.high?.url ?? ch.snippet?.thumbnails.medium?.url ?? ch.snippet?.thumbnails.default?.url,
+               let url = URL(string: thumb) {
+                avatarByChannelID[ch.id] = url
+            }
+            guard let uploadsID = ch.contentDetails?.relatedPlaylists?.uploads else { continue }
+            let plItems = [
+                URLQueryItem(name: "part", value: "contentDetails"),
+                URLQueryItem(name: "playlistId", value: uploadsID),
+                URLQueryItem(name: "maxResults", value: String(videosPerChannel))
+            ]
+            if let plData = try? await sendGET(path: "/playlistItems", queryItems: plItems, apiKey: apiKey, accessToken: accessToken),
+               let plResp = try? decode(YTPlaylistItemsListResponse.self, from: plData) {
+                uploadVideoIDs.append(contentsOf: plResp.items.compactMap(\.contentDetails?.videoId))
+            }
+        }
+
+        guard !uploadVideoIDs.isEmpty else { return [] }
+        let hydrated = try await hydrateVideos(ids: uploadVideoIDs, fallbackCategory: .trending, apiKey: apiKey, accessToken: accessToken)
+        return hydrated.map { v in
+            if let avatar = avatarByChannelID[v.channelID] {
+                return VideoItem(
+                    id: v.id,
+                    title: v.title,
+                    channelID: v.channelID,
+                    channelName: v.channelName,
+                    channelAvatarURL: avatar,
+                    thumbnailURL: v.thumbnailURL,
+                    durationSeconds: v.durationSeconds,
+                    viewCountText: v.viewCountText,
+                    publishedAt: v.publishedAt,
+                    descriptionText: v.descriptionText,
+                    category: v.category,
+                    sourceKind: v.sourceKind,
+                    masterStreamURL: v.masterStreamURL,
+                    youTubeVideoID: v.youTubeVideoID,
+                    declaredVariants: v.declaredVariants,
+                    subtitleTracks: v.subtitleTracks
+                )
+            }
+            return v
         }
     }
 
@@ -266,16 +385,29 @@ public actor YouTubeDataAPIClient {
             channelID: dto.snippet.channelId ?? "yt_ch_\(dto.id)",
             channelName: dto.snippet.channelTitle ?? "YouTube Creator",
             thumbnailURL: thumbURL,
-            durationSeconds: max(duration, 65),
+            durationSeconds: duration,
             viewCountText: formattedViews,
             publishedAt: published,
             descriptionText: dto.snippet.description,
-            category: fallbackCategory,
+            category: Self.mapCategory(id: dto.snippet.categoryId, fallback: fallbackCategory),
             sourceKind: .youTubeOfficialEmbed,
             masterStreamURL: nil,
             youTubeVideoID: dto.id,
             declaredVariants: []
         )
+    }
+
+    private static func mapCategory(id: String?, fallback: VideoCategory) -> VideoCategory {
+        guard let id else { return fallback }
+        switch id {
+        case "10": return .musicVideos
+        case "20": return .gaming
+        case "24", "23": return .entertainment
+        case "28": return .technology
+        case "27": return .education
+        case "1": return .film
+        default: return fallback
+        }
     }
 
     public static func parseISO8601Duration(_ iso: String) -> TimeInterval {
@@ -300,6 +432,8 @@ public actor YouTubeDataAPIClient {
 
     private static func formatViewCount(_ count: Int) -> String {
         switch count {
+        case 1_000_000_000...:
+            return String(format: "%.1fB views", Double(count) / 1_000_000_000)
         case 1_000_000...:
             return String(format: "%.1fM views", Double(count) / 1_000_000)
         case 1_000...:
@@ -335,6 +469,7 @@ public actor YouTubeDataAPIClient {
         let channelId: String?
         let channelTitle: String?
         let publishedAt: String?
+        let categoryId: String?
         let thumbnails: YTThumbnailsDTO
     }
     private struct YTThumbnailsDTO: Decodable {
@@ -364,4 +499,37 @@ public actor YouTubeDataAPIClient {
         let contentDetails: YTPlaylistContentDetailsDTO?
     }
     private struct YTPlaylistContentDetailsDTO: Decodable { let itemCount: Int? }
+
+    private struct YTActivityListResponse: Decodable { let items: [YTActivityItemDTO] }
+    private struct YTActivityItemDTO: Decodable { let contentDetails: YTActivityContentDTO? }
+    private struct YTActivityContentDTO: Decodable {
+        let like: YTActivityResourceWrapper?
+        let upload: YTActivityUploadDTO?
+        let playlistItem: YTActivityResourceWrapper?
+        let recommendation: YTActivityResourceWrapper?
+    }
+    private struct YTActivityResourceWrapper: Decodable { let resourceId: YTVideoResourceIDDTO? }
+    private struct YTVideoResourceIDDTO: Decodable { let videoId: String? }
+    private struct YTActivityUploadDTO: Decodable { let videoId: String? }
+
+    private struct YTChannelListResponse: Decodable { let items: [YTChannelDTO] }
+    private struct YTChannelDTO: Decodable {
+        let id: String
+        let snippet: YTSnippetDTO?
+        let contentDetails: YTChannelContentDetailsDTO?
+    }
+    private struct YTChannelContentDetailsDTO: Decodable {
+        let relatedPlaylists: YTRelatedPlaylistsDTO?
+    }
+    private struct YTRelatedPlaylistsDTO: Decodable {
+        let uploads: String?
+    }
+
+    private struct YTPlaylistItemsListResponse: Decodable { let items: [YTPlaylistItemDTO] }
+    private struct YTPlaylistItemDTO: Decodable {
+        let contentDetails: YTPlaylistItemContentDTO?
+    }
+    private struct YTPlaylistItemContentDTO: Decodable {
+        let videoId: String?
+    }
 }

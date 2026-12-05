@@ -185,9 +185,11 @@ public final class AppEnvironment {
     }
 
     public func seedStarterSubscriptionsIfNeeded(for profileID: String) {
-        let starterChannels = Array(MediaCatalogRepository.builtInVideoChannels.prefix(3))
-            + Array(MediaCatalogRepository.builtInMusicChannels.prefix(2))
-        profileStore.ensureDefaultSubscriptionsIfEmpty(for: profileID, defaults: starterChannels)
+        // Only seed starter Music Mode channels if empty; Video Mode never seeds hardcoded sample channels.
+        let starterMusicChannels = Array(MediaCatalogRepository.builtInMusicChannels.prefix(2))
+        if profileStore.fetchSubscriptions(for: profileID, musicOnly: true).isEmpty {
+            profileStore.ensureDefaultSubscriptionsIfEmpty(for: profileID, defaults: starterMusicChannels)
+        }
     }
 
     public func switchProfile(to profile: AccountProfile) {
@@ -195,15 +197,25 @@ public final class AppEnvironment {
         seedStarterSubscriptionsIfNeeded(for: profile.id)
         Task {
             let token = await accountManager.validAccessToken(for: profile)
-            await catalog.loadVideoHomeIfNeeded(accessToken: token, force: false)
+            await catalog.loadVideoHomeIfNeeded(
+                accessToken: token,
+                profileID: profile.id,
+                profileStore: profileStore,
+                force: true
+            )
         }
     }
 
     public func bootstrapActiveModeData() async {
-        let token = await accountManager.validAccessToken(for: accountManager.activeProfile)
+        let profile = accountManager.activeProfile
+        let token = await accountManager.validAccessToken(for: profile)
         switch playback.currentMode {
         case .video:
-            await catalog.loadVideoHomeIfNeeded(accessToken: token)
+            await catalog.loadVideoHomeIfNeeded(
+                accessToken: token,
+                profileID: profile.id,
+                profileStore: profileStore
+            )
         case .music:
             await catalog.loadMusicHomeIfNeeded(accessToken: token)
         case .saavan:

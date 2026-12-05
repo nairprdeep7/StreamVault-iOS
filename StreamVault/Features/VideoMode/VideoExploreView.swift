@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Video Mode Explore:
-/// Trending videos, popular categories (Music Videos, Gaming, Entertainment, Technology, Education, etc.),
-/// and direct video & channel discovery.
+/// Dynamic Video Mode Trending & Explore page powered 100% by YouTube Data API v3.
+/// - Zero hardcoded or static video collections.
+/// - Supports regional Trending (India "IN" default + global regions) and live category discovery.
+/// - Displays accurate thumbnails, titles, channel names, view counts, and durations.
 public struct VideoExploreView: View {
     @Environment(\.svPalette) private var palette
     @Environment(AppEnvironment.self) private var env
@@ -10,10 +11,13 @@ public struct VideoExploreView: View {
     @State private var selectedCategory: VideoCategory = .trending
     @State private var categoryVideos: [VideoItem] = []
     @State private var isLoadingCategory: Bool = false
+    @State private var loadError: String?
 
     public init() {}
 
     public var body: some View {
+        let region = env.settings.youTubeRegionCode
+
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 // Direct search bar trigger
@@ -23,7 +27,7 @@ public struct VideoExploreView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(palette.accent)
-                        Text("Search videos, creators & channels…")
+                        Text("Search live YouTube videos & channels…")
                             .font(.subheadline)
                             .foregroundStyle(palette.textSecondary)
                         Spacer()
@@ -41,9 +45,39 @@ public struct VideoExploreView: View {
                 }
                 .buttonStyle(.plain)
 
-                // Category Grid
+                // Regional Selector (India "IN" default + global regions)
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeaderRow(
+                        title: "Region",
+                        subtitle: "Live YouTube Data API v3 charts (\(region))"
+                    )
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(GlobalSettingsStore.supportedRegions, id: \.code) { item in
+                                let selected = region == item.code
+                                Button {
+                                    env.settings.youTubeRegionCode = item.code
+                                } label: {
+                                    Text("\(item.name) (\(item.code))")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(selected ? palette.accent : palette.card)
+                                        .foregroundStyle(selected ? .white : palette.textPrimary)
+                                        .clipShape(Capsule())
+                                        .overlay(
+                                            Capsule().stroke(selected ? palette.accent : palette.border, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                // Trending & Explore Category Grid
                 VStack(alignment: .leading, spacing: 12) {
-                    SectionHeaderRow(title: "Categories")
+                    SectionHeaderRow(title: "Trending & Explore")
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                         ForEach(VideoCategory.allCases) { category in
                             let selected = selectedCategory == category
@@ -80,49 +114,71 @@ public struct VideoExploreView: View {
                     }
                 }
 
-                // Channels to Explore
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionHeaderRow(title: "Featured Creators")
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 12) {
-                            ForEach(env.catalog.videoChannels) { channel in
-                                ChannelChipCard(
-                                    channel: channel,
-                                    isSubscribed: env.profileStore.isSubscribed(
-                                        channelID: channel.id,
-                                        for: env.accountManager.activeProfile.id
-                                    )
-                                ) {
-                                    env.openChannel(channel, in: .video)
+                // Live Channels discovered from API (never hardcoded)
+                if !env.catalog.videoChannels.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        SectionHeaderRow(title: "Active Creators")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 12) {
+                                ForEach(env.catalog.videoChannels) { channel in
+                                    ChannelChipCard(
+                                        channel: channel,
+                                        isSubscribed: env.profileStore.isSubscribed(
+                                            channelID: channel.id,
+                                            for: env.accountManager.activeProfile.id
+                                        )
+                                    ) {
+                                        env.openChannel(channel, in: .video)
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // Category Videos
+                // Dynamic Trending / Category Videos
                 VStack(alignment: .leading, spacing: 14) {
                     SectionHeaderRow(
-                        title: selectedCategory.rawValue,
-                        subtitle: "\(categoryVideos.count) curated videos"
+                        title: selectedCategory == .trending
+                            ? "Trending in \(regionName(for: region))"
+                            : "\(selectedCategory.rawValue) • \(regionName(for: region))",
+                        subtitle: "\(categoryVideos.count) live YouTube videos"
                     )
+
+                    if let loadError {
+                        ErrorRetryBanner(title: "YouTube API Required", message: loadError) {
+                            Task { await loadSelectedCategory() }
+                        }
+                    }
 
                     if isLoadingCategory {
                         ForEach(0..<3, id: \.self) { _ in SkeletonVideoCard() }
                     } else if categoryVideos.isEmpty {
                         EmptyCollectionCard(
-                            icon: "film.stack",
-                            title: "No videos in \(selectedCategory.rawValue)",
-                            subtitle: "Try switching categories or searching directly.",
-                            actionTitle: "Search All Videos"
+                            icon: "flame.fill",
+                            title: "No Live Videos Loaded",
+                            subtitle: "Connect Google OAuth or add your YouTube Data API v3 key in Settings to load real-time Trending & Explore videos.",
+                            actionTitle: "Open Profile & Settings"
                         ) {
-                            env.openSearch(in: .video)
+                            env.isProfilePresented = true
                         }
                     } else {
                         ForEach(categoryVideos) { video in
-                            VideoFeedCard(video: video, onTap: {
-                                env.playback.playVideo(video)
-                            })
+                            VideoFeedCard(
+                                video: video,
+                                onTap: { env.playback.playVideo(video) },
+                                onChannelTap: {
+                                    env.openChannel(ChannelItem(
+                                        id: video.channelID,
+                                        name: video.channelName,
+                                        handle: "@\(video.channelName.lowercased().replacingOccurrences(of: " ", with: ""))",
+                                        avatarURL: video.channelAvatarURL ?? video.thumbnailURL,
+                                        subscriberCountText: "YouTube Channel",
+                                        descriptionText: "",
+                                        isMusicCreator: false
+                                    ), in: .video)
+                                }
+                            )
                         }
                     }
                 }
@@ -131,15 +187,33 @@ public struct VideoExploreView: View {
             .padding(.top, 14)
             .padding(.bottom, 96)
         }
-        .task(id: selectedCategory) {
+        .refreshable {
+            await loadSelectedCategory()
+        }
+        .task(id: "\(selectedCategory.rawValue)-\(region)") {
             await loadSelectedCategory()
         }
     }
 
     private func loadSelectedCategory() async {
         isLoadingCategory = true
+        loadError = nil
+        defer { isLoadingCategory = false }
+
         let token = await env.accountManager.validAccessToken(for: env.accountManager.activeProfile)
-        categoryVideos = await env.catalog.loadVideos(for: selectedCategory, accessToken: token)
-        isLoadingCategory = false
+        do {
+            categoryVideos = try await env.catalog.loadVideos(
+                for: selectedCategory,
+                regionCode: env.settings.youTubeRegionCode,
+                accessToken: token
+            )
+        } catch {
+            categoryVideos = []
+            loadError = error.localizedDescription
+        }
+    }
+
+    private func regionName(for code: String) -> String {
+        GlobalSettingsStore.supportedRegions.first(where: { $0.code == code })?.name ?? code
     }
 }

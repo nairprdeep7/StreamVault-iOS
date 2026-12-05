@@ -1,17 +1,17 @@
 import AVFoundation
+import AVKit
 import Foundation
 import MediaPlayer
 import SwiftUI
 import UIKit
+import WebKit
 
-/// Native AVFoundation Video Player Engine for Video Mode ONLY.
-/// - Strictly NO Picture-in-Picture (PiP never activates; no floating video window).
-/// - For authorised direct HLS/MP4 sources: detaches AVPlayerLayer on entering background so
-///   authorised audio continues seamlessly while locked or in another app, with full Lock Screen
-///   & Control Center controls, then seamlessly reattaches video frames on returning to foreground
-///   without restarting playback.
-/// - For official YouTube embed videos: strictly respects YouTube policy by pausing gracefully
-///   on backgrounding and displaying a clear compliance explanation (never extracting YouTube audio).
+/// Native AVFoundation + AVKit Video Player Engine for Video Mode ONLY.
+/// - Supports real system-level iOS Picture-in-Picture (`AVPictureInPictureController` for
+///   native AVPlayer streams AND WebKit native PiP for official YouTube embeds).
+/// - Automatically transitions into floating iOS PiP when returning to the Home Screen,
+///   switching apps, or navigating away from the video-player screen.
+/// - Supports PiP play, pause, resume, skip, and restore-to-fullscreen controls.
 @MainActor
 @Observable
 public final class VideoPlayerEngine: NSObject {
@@ -31,8 +31,12 @@ public final class VideoPlayerEngine: NSObject {
     public private(set) var backgroundComplianceNotice: String?
     public private(set) var errorMessage: String?
 
-    /// Strictly disabled per product requirement (PiP must never activate).
-    public let isPictureInPictureSupported: Bool = false
+    /// True on iOS devices supporting native system-level Picture-in-Picture.
+    public var isPictureInPictureSupported: Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
+    }
+    public private(set) var isPictureInPicturePossible: Bool = false
+    public private(set) var isPictureInPictureActive: Bool = false
 
     /// Genuine variants discovered from the actual video source (never fabricated).
     public private(set) var availableVariants: [VideoStreamVariant] = []
@@ -44,8 +48,14 @@ public final class VideoPlayerEngine: NSObject {
     public private(set) var availableCaptionOptions: [SubtitleTrackDescriptor] = []
     public private(set) var selectedCaptionID: String? = nil
 
-    /// Incrementing signal telling YouTubeCompliancePlayerView to pause cleanly without reloading.
+    /// Incrementing signals to control the official YouTube WKWebView without reloading.
     public private(set) var youTubePauseSignal: Int = 0
+    public private(set) var youTubePlaySignal: Int = 0
+    public private(set) var youTubePiPToggleSignal: Int = 0
+    public private(set) var youTubePiPStartSignal: Int = 0
+
+    /// Persistent WKWebView host so YouTube PiP stays alive when navigating away from the player screen.
+    public let youTubeHost = PersistentYouTubeWebViewHost()
 
     /// Callback invoked periodically and on pause/background/teardown to persist playback position per profile.
     public var onPositionChanged: ((VideoItem, TimeInterval) -> Void)?
@@ -53,11 +63,17 @@ public final class VideoPlayerEngine: NSObject {
     /// Callback invoked when the current video finishes playing (drives Video Mode Auto Play ON/OFF).
     public var onVideoEnded: ((VideoItem) -> Void)?
 
+    /// Callback invoked when user taps the PiP expand button to restore the full video player screen.
+    public var onRestoreFromPictureInPicture: (() -> Void)?
+
     private let qualityEngine = VideoQualityEngine()
     private let settings: GlobalSettingsStore
     private let networkMonitor: NetworkMonitor
 
     private weak var attachedPlayerLayer: AVPlayerLayer?
+    private var pipController: AVPictureInPictureController?
+    private var pipPossibleObservation: NSKeyValueObservation?
+    private var pipActiveObservation: NSKeyValueObservation?
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
@@ -81,6 +97,23 @@ public final class VideoPlayerEngine: NSObject {
         self.networkMonitor = networkMonitor
         self.playbackRate = settings.defaultPlaybackSpeed
         super.init()
+        youTubeHost.onPiPStateChanged = { [weak self] active in
+            Task { @MainActor [weak self] in
+                self?.isPictureInPictureActive = active
+            }
+        }
+        youTubeHost.onPlaybackStateChanged = { [weak self] playing in
+            Task { @MainActor [weak self] in
+                self?.isPlaying = playing
+            }
+        }
+        youTubeHost.onVideoEnded = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, let finished = self.currentVideo else { return }
+                self.isPlaying = false
+                self.onVideoEnded?(finished)
+            }
+        }
         observeAppLifecycleAndAudioSession()
     }
 
@@ -102,11 +135,17 @@ public final class VideoPlayerEngine: NSObject {
         self.playbackRate = settings.defaultPlaybackSpeed
         self.cachedThumbnail = nil
 
+        // Always activate `.playback` audio session so iOS permits system-level Picture-in-Picture
+        configureVideoAudioSession()
+
         guard video.sourceKind == .nativeAuthorisedHLS else {
-            // Official YouTube embed items play strictly via compliant foreground WKWebView
             self.isBuffering = false
             self.isReady = true
             self.isPlaying = autoPlay
+            self.isPictureInPicturePossible = AVPictureInPictureController.isPictureInPictureSupported()
+            if let ytID = video.youTubeVideoID {
+                youTubeHost.load(videoID: ytID, startSeconds: Int(startPosition), autoPlay: autoPlay)
+            }
             return
         }
 
@@ -116,7 +155,6 @@ public final class VideoPlayerEngine: NSObject {
             return
         }
 
-        configureVideoAudioSession()
         configureVideoRemoteCommands()
 
         let asset = AVURLAsset(url: url)
@@ -131,8 +169,9 @@ public final class VideoPlayerEngine: NSObject {
         newPlayer.isMuted = isMuted
         self.player = newPlayer
 
-        if !isVideoSurfaceDetachedForBackground {
-            attachedPlayerLayer?.player = newPlayer
+        if let layer = attachedPlayerLayer {
+            layer.player = newPlayer
+            setupPictureInPictureController(for: layer)
         }
 
         attachObservers(to: newPlayer, item: item, startPosition: startPosition, autoPlay: autoPlay)
@@ -149,12 +188,101 @@ public final class VideoPlayerEngine: NSObject {
         }
     }
 
+    // MARK: - Native iOS Picture-in-Picture Controls
+
+    public func togglePictureInPicture() {
+        guard let video = currentVideo else { return }
+        configureVideoAudioSession()
+
+        if video.sourceKind == .youTubeOfficialEmbed {
+            youTubePiPToggleSignal &+= 1
+            youTubeHost.togglePictureInPicture()
+            return
+        }
+
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else if pipController.isPictureInPicturePossible {
+            pipController.startPictureInPicture()
+        }
+    }
+
+    /// Invoked when navigating away from VideoPlayerSheetView while a video is playing so PiP takes over cleanly.
+    public func startPictureInPictureIfPlaying() {
+        guard isPlaying, let video = currentVideo else { return }
+        configureVideoAudioSession()
+
+        if video.sourceKind == .youTubeOfficialEmbed {
+            youTubePiPStartSignal &+= 1
+            youTubeHost.enterPictureInPicture()
+            return
+        }
+
+        if let pipController,
+           pipController.isPictureInPicturePossible,
+           !pipController.isPictureInPictureActive {
+            pipController.startPictureInPicture()
+        }
+    }
+
+    public func stopPictureInPictureIfActive() {
+        if let pipController, pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        }
+        if currentVideo?.sourceKind == .youTubeOfficialEmbed && isPictureInPictureActive {
+            youTubeHost.exitPictureInPicture()
+        }
+    }
+
+    private func setupPictureInPictureController(for layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            isPictureInPicturePossible = false
+            return
+        }
+        if pipController?.playerLayer === layer {
+            pipController?.canStartPictureInPictureAutomaticallyFromInline = true
+            isPictureInPicturePossible = pipController?.isPictureInPicturePossible ?? false
+            return
+        }
+        pipPossibleObservation?.invalidate()
+        pipActiveObservation?.invalidate()
+
+        guard let controller = AVPictureInPictureController(playerLayer: layer) else {
+            isPictureInPicturePossible = false
+            return
+        }
+        controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        self.pipController = controller
+        self.isPictureInPicturePossible = controller.isPictureInPicturePossible
+        self.isPictureInPictureActive = controller.isPictureInPictureActive
+
+        pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] pip, _ in
+            let possible = pip.isPictureInPicturePossible
+            Task { @MainActor [weak self] in
+                self?.isPictureInPicturePossible = possible
+            }
+        }
+        pipActiveObservation = controller.observe(\.isPictureInPictureActive, options: [.new]) { [weak self] pip, _ in
+            let active = pip.isPictureInPictureActive
+            Task { @MainActor [weak self] in
+                self?.isPictureInPictureActive = active
+            }
+        }
+    }
+
     public func togglePlayPause() {
         backgroundComplianceNotice = nil
         if currentVideo?.sourceKind == .youTubeOfficialEmbed {
+            configureVideoAudioSession()
             isPlaying.toggle()
-            if !isPlaying {
+            if isPlaying {
+                youTubePlaySignal &+= 1
+                youTubeHost.play()
+            } else {
                 youTubePauseSignal &+= 1
+                youTubeHost.pause()
                 persistCurrentPosition()
             }
             return
@@ -177,12 +305,14 @@ public final class VideoPlayerEngine: NSObject {
 
     public func play() {
         backgroundComplianceNotice = nil
+        configureVideoAudioSession()
         if currentVideo?.sourceKind == .youTubeOfficialEmbed {
             isPlaying = true
+            youTubePlaySignal &+= 1
+            youTubeHost.play()
             return
         }
         guard let player else { return }
-        configureVideoAudioSession()
         player.playImmediately(atRate: playbackRate)
         isPlaying = true
         updateVideoNowPlayingInfo()
@@ -192,6 +322,7 @@ public final class VideoPlayerEngine: NSObject {
         if currentVideo?.sourceKind == .youTubeOfficialEmbed {
             isPlaying = false
             youTubePauseSignal &+= 1
+            youTubeHost.pause()
             persistCurrentPosition()
             return
         }
@@ -260,10 +391,11 @@ public final class VideoPlayerEngine: NSObject {
         }
     }
 
-    /// Binds an AVPlayerLayer for inline/fullscreen rendering WITHOUT enabling Picture-in-Picture.
+    /// Binds an AVPlayerLayer for inline/fullscreen rendering WITH native iOS Picture-in-Picture enabled.
     public func attachPlayerLayer(_ layer: AVPlayerLayer) {
         attachedPlayerLayer = layer
         layer.player = isVideoSurfaceDetachedForBackground ? nil : player
+        setupPictureInPictureController(for: layer)
     }
 
     public func dismissComplianceNotice() {
@@ -275,31 +407,36 @@ public final class VideoPlayerEngine: NSObject {
         load(video: video, startPosition: currentTime, autoPlay: true)
     }
 
-    /// Handles iOS entering background (screen lock or switching apps) WITHOUT Picture-in-Picture.
-    /// - Authorised HLS/MP4 videos detach their AVPlayerLayer so audio continues smoothly on the lock screen.
-    /// - YouTube official embeds pause gracefully with a transparent compliance explanation.
+    /// Handles iOS entering background (Home Screen or app switch) with native system PiP enabled.
     public func handleEnterBackground() {
         guard let video = currentVideo else { return }
         persistCurrentPosition()
 
         switch video.sourceKind {
         case .nativeAuthorisedHLS:
-            // Detach video layer so iOS permits authorised background audio without PiP
-            isVideoSurfaceDetachedForBackground = true
-            attachedPlayerLayer?.player = nil
+            // Keep AVPlayer attached when PiP is supported so iOS seamlessly transitions into floating PiP
+            if AVPictureInPictureController.isPictureInPictureSupported() {
+                if let pipController,
+                   isPlaying,
+                   pipController.isPictureInPicturePossible,
+                   !pipController.isPictureInPictureActive {
+                    pipController.startPictureInPicture()
+                }
+            } else {
+                isVideoSurfaceDetachedForBackground = true
+                attachedPlayerLayer?.player = nil
+            }
             updateVideoNowPlayingInfo()
 
         case .youTubeOfficialEmbed:
-            // Respect YouTube's official background playback restriction
+            // Request native WebKit Picture-in-Picture if actively playing so the floating PiP window continues
             if isPlaying {
-                isPlaying = false
-                youTubePauseSignal &+= 1
-                backgroundComplianceNotice = "YouTube paused in the background because YouTube's official player does not permit background audio. Tap Play to continue from your saved position."
+                youTubeHost.enterPictureInPicture()
             }
         }
     }
 
-    /// Seamlessly reattaches video rendering on returning to foreground without restarting playback.
+    /// Restores full inline rendering when returning to foreground without restarting playback.
     public func handleEnterForeground() {
         isVideoSurfaceDetachedForBackground = false
         if let player, currentVideo?.sourceKind == .nativeAuthorisedHLS {
@@ -308,8 +445,7 @@ public final class VideoPlayerEngine: NSObject {
         }
     }
 
-    /// Immediately terminates all video playback, observers, and Lock Screen controls.
-    /// Guaranteed to leave zero active video playback or background audio when switching to Music Mode.
+    /// Immediately terminates all video playback, PiP sessions, observers, and Lock Screen controls.
     public func teardownImmediately() {
         persistCurrentPosition()
         teardownInternal(clearCurrentVideo: true)
@@ -328,6 +464,19 @@ public final class VideoPlayerEngine: NSObject {
         manifestTask = nil
         artworkTask?.cancel()
         artworkTask = nil
+
+        pipPossibleObservation?.invalidate()
+        pipPossibleObservation = nil
+        pipActiveObservation?.invalidate()
+        pipActiveObservation = nil
+        if let pip = pipController, pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        }
+        pipController = nil
+        isPictureInPicturePossible = false
+        isPictureInPictureActive = false
+
+        youTubeHost.teardown()
 
         if let token = timeObserverToken, let existingPlayer = player {
             existingPlayer.removeTimeObserver(token)
@@ -498,7 +647,7 @@ public final class VideoPlayerEngine: NSObject {
         }
     }
 
-    // MARK: - Lock Screen & Control Center Controls (Authorised Direct Video Only)
+    // MARK: - Lock Screen & Control Center Controls
 
     private func configureVideoRemoteCommands() {
         teardownVideoRemoteCommands()
@@ -716,7 +865,35 @@ public final class VideoPlayerEngine: NSObject {
     }
 }
 
-/// Native UIKit AVPlayerLayer host supporting smooth scaling and background-audio detach without PiP.
+extension VideoPlayerEngine: AVPictureInPictureControllerDelegate {
+    nonisolated public func pictureInPictureControllerWillStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        Task { @MainActor [weak self] in
+            self?.isPictureInPictureActive = true
+        }
+    }
+
+    nonisolated public func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        Task { @MainActor [weak self] in
+            self?.isPictureInPictureActive = false
+        }
+    }
+
+    nonisolated public func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        Task { @MainActor [weak self] in
+            self?.onRestoreFromPictureInPicture?()
+            completionHandler(true)
+        }
+    }
+}
+
+/// Native UIKit AVPlayerLayer host supporting smooth scaling and native iOS Picture-in-Picture.
 public struct NativeAVPlayerSurface: UIViewRepresentable {
     public let engine: VideoPlayerEngine
 

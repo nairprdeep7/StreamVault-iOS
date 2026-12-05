@@ -62,7 +62,12 @@ public struct ProfileSheetView: View {
                             Task {
                                 await env.accountManager.authorizeProfile(active)
                                 if let token = await env.accountManager.validAccessToken(for: active) {
-                                    await env.catalog.loadVideoHomeIfNeeded(accessToken: token, force: true)
+                                    await env.catalog.loadVideoHomeIfNeeded(
+                                        accessToken: token,
+                                        profileID: active.id,
+                                        profileStore: env.profileStore,
+                                        force: true
+                                    )
                                 }
                             }
                         } label: {
