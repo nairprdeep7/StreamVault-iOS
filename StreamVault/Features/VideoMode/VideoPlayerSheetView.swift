@@ -19,6 +19,7 @@ public struct VideoPlayerSheetView: View {
     @State private var showSpeedSheet: Bool = false
     @State private var showCaptionsSheet: Bool = false
     @State private var showPlaylistPicker: Bool = false
+    @State private var showPlayerSettingsSheet: Bool = false
     @State private var gestureFeedbackText: String?
     @State private var seekIndicatorDelta: Int?
     @State private var screenBrightness: CGFloat = UIScreen.main.brightness
@@ -46,7 +47,8 @@ public struct VideoPlayerSheetView: View {
                                 host: engine.youTubeHost,
                                 videoID: ytID,
                                 startSeconds: Int(engine.currentTime),
-                                isPlaying: engine.isPlaying
+                                isPlaying: engine.isPlaying,
+                                pipEnabled: env.settings.videoPiPEnabled
                             )
                         }
                     }
@@ -152,7 +154,7 @@ public struct VideoPlayerSheetView: View {
                                     if value.translation.width > 90 || value.predictedEndTranslation.width > 160 {
                                         withAnimation(.easeOut(duration: 0.18)) {
                                             edgeSwipeOffset = 0
-                                            engine.startPictureInPictureIfPlaying()
+                                            engine.handlePlayerScreenDismissed()
                                             env.playback.isVideoPlayerPresented = false
                                         }
                                     } else {
@@ -183,6 +185,10 @@ public struct VideoPlayerSheetView: View {
                 addToPlaylistSheet(video: video, profileID: profileID)
                     .presentationDetents([.medium])
             }
+        }
+        .sheet(isPresented: $showPlayerSettingsSheet) {
+            videoPlayerSettingsSheet(engine: engine)
+                .presentationDetents([.medium])
         }
     }
 
@@ -247,7 +253,7 @@ public struct VideoPlayerSheetView: View {
                     if isLandscapeFullScreen {
                         isLandscapeFullScreen = false
                     } else {
-                        engine.startPictureInPictureIfPlaying()
+                        engine.handlePlayerScreenDismissed()
                         env.playback.isVideoPlayerPresented = false
                     }
                 } label: {
@@ -262,22 +268,6 @@ public struct VideoPlayerSheetView: View {
                 .accessibilityLabel("Minimize video player")
 
                 Spacer()
-
-                // Native iOS System Picture-in-Picture button (only shown when supported by iOS)
-                if engine.isPictureInPictureSupported {
-                    Button {
-                        engine.togglePictureInPicture()
-                    } label: {
-                        Image(systemName: engine.isPictureInPictureActive ? "pip.exit" : "pip.enter")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(engine.isPictureInPictureActive ? palette.accent : .black.opacity(0.55))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(engine.isPictureInPictureActive ? "Exit Picture in Picture" : "Enter Picture in Picture")
-                }
 
                 if engine.currentVideo?.sourceKind == .nativeAuthorisedHLS {
                     // Captions toggle
@@ -522,10 +512,10 @@ public struct VideoPlayerSheetView: View {
                 .background(palette.card)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                // Quick action pills (Picture-in-Picture, Auto Play ON/OFF, Quality, Speed, Captions, Playlist, Mode Switch)
+                // Quick action pills (Lower PiP button when PiP ON, Player Settings, Auto Play, Quality, Speed, Captions, Playlist, Mode Switch)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        if engine.isPictureInPictureSupported {
+                        if engine.canShowPiPButton {
                             Button {
                                 engine.togglePictureInPicture()
                             } label: {
@@ -543,6 +533,10 @@ public struct VideoPlayerSheetView: View {
                                 .overlay(Capsule().stroke(engine.isPictureInPictureActive ? palette.accent : palette.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
+                        }
+
+                        actionChip(icon: "gearshape.fill", title: "Player Settings") {
+                            showPlayerSettingsSheet = true
                         }
 
                         Button {
@@ -759,6 +753,51 @@ public struct VideoPlayerSheetView: View {
             }
             .navigationTitle("Captions & Subtitles")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func videoPlayerSettingsSheet(engine: VideoPlayerEngine) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("Picture-in-Picture (PiP)", isOn: Binding(
+                        get: { env.settings.videoPiPEnabled },
+                        set: { engine.setPiPEnabled($0) }
+                    ))
+                    .tint(palette.accent)
+                } header: {
+                    Text("Floating Video Window")
+                } footer: {
+                    Text("When ON, the lower Picture-in-Picture button is available and videos can float when switching apps. When OFF, PiP is disabled without affecting normal playback or background audio.")
+                }
+
+                Section {
+                    Toggle("Background Audio Playback", isOn: Binding(
+                        get: { env.settings.videoBackgroundAudioEnabled },
+                        set: { engine.setBackgroundAudioEnabled($0) }
+                    ))
+                    .tint(palette.accent)
+                } header: {
+                    Text("Background Audio (Independent of PiP)")
+                } footer: {
+                    Text("Continues playing video audio when returning to the Home Screen, switching apps, or locking the iPhone — even when Picture-in-Picture is OFF.")
+                }
+
+                Section("Playback") {
+                    Toggle("Auto Play Next Video", isOn: Binding(
+                        get: { env.settings.videoAutoPlayNext },
+                        set: { env.settings.videoAutoPlayNext = $0 }
+                    ))
+                    .tint(palette.accent)
+                }
+            }
+            .navigationTitle("Video Player Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showPlayerSettingsSheet = false }
+                }
+            }
         }
     }
 

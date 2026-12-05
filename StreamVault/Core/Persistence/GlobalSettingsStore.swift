@@ -16,6 +16,8 @@ public final class GlobalSettingsStore {
         static let allowCellularHighQuality = "streamvault.global.allowCellularHighQuality"
         static let autoPlayNextInMusic = "streamvault.global.autoPlayNextInMusic"
         static let videoAutoPlayNext = "streamvault.global.videoAutoPlayNext"
+        static let videoPiPEnabled = "streamvault.global.videoPiPEnabled"
+        static let videoBackgroundAudioEnabled = "streamvault.global.videoBackgroundAudioEnabled"
         static let videoModeEnabled = "streamvault.global.mode.videoEnabled"
         static let musicModeEnabled = "streamvault.global.mode.musicEnabled"
         static let saavanModeEnabled = "streamvault.global.mode.saavanEnabled"
@@ -74,6 +76,16 @@ public final class GlobalSettingsStore {
     /// Video Mode Auto Play ON/OFF: automatically plays next video when current video finishes.
     public var videoAutoPlayNext: Bool {
         didSet { defaults.set(videoAutoPlayNext, forKey: Keys.videoAutoPlayNext) }
+    }
+
+    /// Independent Picture-in-Picture ON/OFF control for Video Mode (never affects background audio).
+    public var videoPiPEnabled: Bool {
+        didSet { defaults.set(videoPiPEnabled, forKey: Keys.videoPiPEnabled) }
+    }
+
+    /// Independent Background Audio Playback ON/OFF control for Video Mode (works even when PiP is OFF).
+    public var videoBackgroundAudioEnabled: Bool {
+        didSet { defaults.set(videoBackgroundAudioEnabled, forKey: Keys.videoBackgroundAudioEnabled) }
     }
 
     /// Independent mode visibility switches (all three may be enabled simultaneously).
@@ -218,6 +230,18 @@ public final class GlobalSettingsStore {
             self.videoAutoPlayNext = defaults.bool(forKey: Keys.videoAutoPlayNext)
         } else {
             self.videoAutoPlayNext = true
+        }
+
+        if defaults.object(forKey: Keys.videoPiPEnabled) != nil {
+            self.videoPiPEnabled = defaults.bool(forKey: Keys.videoPiPEnabled)
+        } else {
+            self.videoPiPEnabled = true
+        }
+
+        if defaults.object(forKey: Keys.videoBackgroundAudioEnabled) != nil {
+            self.videoBackgroundAudioEnabled = defaults.bool(forKey: Keys.videoBackgroundAudioEnabled)
+        } else {
+            self.videoBackgroundAudioEnabled = true
         }
 
         self.isVideoModeEnabled = defaults.object(forKey: Keys.videoModeEnabled) as? Bool ?? true

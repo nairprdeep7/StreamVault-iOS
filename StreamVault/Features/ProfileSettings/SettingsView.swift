@@ -116,6 +116,20 @@ public struct SettingsView: View {
 
             // 3. Playback
             Section("Playback") {
+                Toggle("Video Picture-in-Picture (PiP)", isOn: Binding(
+                    get: { settings.videoPiPEnabled },
+                    set: { env.playback.videoEngine.setPiPEnabled($0) }
+                ))
+                .tint(palette.accent)
+                .listRowBackground(palette.card)
+
+                Toggle("Video Background Audio Playback", isOn: Binding(
+                    get: { settings.videoBackgroundAudioEnabled },
+                    set: { env.playback.videoEngine.setBackgroundAudioEnabled($0) }
+                ))
+                .tint(palette.accent)
+                .listRowBackground(palette.card)
+
                 Toggle("Video Auto Play Next", isOn: $settings.videoAutoPlayNext)
                     .tint(palette.accent)
                     .listRowBackground(palette.card)
@@ -417,7 +431,7 @@ public struct SettingsView: View {
                 HStack {
                     Text("App Name")
                     Spacer()
-                    Text("REy. (v2.4.0)")
+                    Text("REy. (v2.4.1)")
                         .foregroundStyle(palette.textSecondary)
                 }
                 .listRowBackground(palette.card)
@@ -443,7 +457,7 @@ public struct SettingsView: View {
                 HStack {
                     Text("Video Picture-in-Picture")
                     Spacer()
-                    Text("Enabled (iOS Native)")
+                    Text(settings.videoPiPEnabled ? "ON (iOS Native)" : "OFF (Background Audio Independent)")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }

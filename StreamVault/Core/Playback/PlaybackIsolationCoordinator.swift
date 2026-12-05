@@ -44,8 +44,10 @@ public final class PlaybackIsolationCoordinator {
     public private(set) var savedVideoBeforeModeSwitch: (video: VideoItem, position: TimeInterval)?
     public private(set) var restoredVideoBannerMessage: String?
 
-    /// Up-next provider wired by AppEnvironment to power Video Mode Auto Play ON/OFF.
+    /// Up-next provider wired by AppEnvironment to power Video Mode Auto Play ON/OFF and Lock Screen Next.
     public var nextVideoProvider: ((VideoItem) -> VideoItem?)?
+
+    private var previousVideoStack: [VideoItem] = []
 
     public let videoEngine: VideoPlayerEngine
     public let musicEngine: MusicAudioEngine
@@ -95,6 +97,24 @@ public final class PlaybackIsolationCoordinator {
         videoEngine.onRestoreFromPictureInPicture = { [weak self] in
             guard let self, self.currentMode == .video, self.videoEngine.currentVideo != nil else { return }
             self.isVideoPlayerPresented = true
+        }
+
+        videoEngine.onNextTrackRequested = { [weak self] in
+            guard let self, self.currentMode == .video, let current = self.videoEngine.currentVideo else { return }
+            if let nextVideo = self.nextVideoProvider?(current) {
+                self.playVideo(nextVideo, fromSavedPosition: false)
+            }
+        }
+
+        videoEngine.onPreviousTrackRequested = { [weak self] in
+            guard let self, self.currentMode == .video else { return }
+            if self.videoEngine.currentTime > 4 {
+                self.videoEngine.seek(to: 0)
+            } else if let prev = self.previousVideoStack.popLast() {
+                self.playVideo(prev, fromSavedPosition: false, recordPrevious: false)
+            } else {
+                self.videoEngine.seek(to: 0)
+            }
         }
 
         musicEngine.onTrackPositionChanged = { [weak self] track, seconds in
@@ -184,7 +204,7 @@ public final class PlaybackIsolationCoordinator {
     }
 
     /// Starts video playback (allowed ONLY in Video Mode).
-    public func playVideo(_ video: VideoItem, fromSavedPosition: Bool = true) {
+    public func playVideo(_ video: VideoItem, fromSavedPosition: Bool = true, recordPrevious: Bool = true) {
         if currentMode != .video {
             if settings.isModeEnabled(.video) {
                 switchMode(to: .video)
@@ -195,6 +215,13 @@ public final class PlaybackIsolationCoordinator {
         // Defensive isolation check
         musicEngine.teardownImmediately()
         saavanEngine.teardownImmediately()
+
+        if recordPrevious, let current = videoEngine.currentVideo, current.id != video.id {
+            previousVideoStack.append(current)
+            if previousVideoStack.count > 25 {
+                previousVideoStack.removeFirst()
+            }
+        }
 
         let startAt = fromSavedPosition
             ? profileStore.savedVideoPosition(videoID: video.id, for: accountManager.activeProfile.id)

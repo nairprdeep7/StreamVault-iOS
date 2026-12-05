@@ -3,23 +3,33 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Persistent WKWebView host for official YouTube embed playback with native iOS Picture-in-Picture.
-/// - Enables `allowsInlineMediaPlayback = true` AND `allowsPictureInPictureMediaPlayback = true`.
-/// - Injects an all-frames `WKUserScript` that bridges native HTML5 `<video>` `webkitSetPresentationMode('picture-in-picture')`
-///   and reports PiP/play/pause/ended events back to SwiftUI.
-/// - Stays alive when the user navigates away from the player screen or switches apps so the
-///   system-level iOS floating PiP window continues uninterrupted with play/pause/resume controls.
+/// Persistent WKWebView host for official YouTube embed playback supporting:
+/// - Independent Picture-in-Picture ON/OFF gating (`isPiPEnabled`, dynamically setting
+///   `video.disablePictureInPicture` without reloading or interrupting playback).
+/// - Independent background playback persistence (keeps the WKWebView alive in the window
+///   hierarchy when navigating away from the player screen or entering background).
+/// - Live playback time/duration sync back to `VideoPlayerEngine` for Lock Screen Now Playing.
 @MainActor
 public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandler {
     public private(set) var webView: WKWebView?
     public private(set) var loadedVideoID: String?
+    public private(set) var isPiPEnabled: Bool = true
 
     public var onPiPStateChanged: ((Bool) -> Void)?
     public var onPlaybackStateChanged: ((Bool) -> Void)?
+    public var onTimeUpdated: ((TimeInterval, TimeInterval) -> Void)?
     public var onVideoEnded: (() -> Void)?
 
     public override init() {
         super.init()
+    }
+
+    public func setPiPEnabled(_ enabled: Bool) {
+        isPiPEnabled = enabled
+        if !enabled {
+            exitPictureInPicture()
+        }
+        dispatchPiPAllowedFlag(enabled)
     }
 
     public func ensureWebView() -> WKWebView {
@@ -29,22 +39,40 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
 
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
-        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = isPiPEnabled
         config.mediaTypesRequiringUserActionForPlayback = []
 
         let ucc = WKUserContentController()
         ucc.add(self, name: "reyPiPBridge")
 
-        // All-frames script so we can trigger native WebKit Picture-in-Picture on the live YouTube <video>
+        let initialAllowed = isPiPEnabled ? "true" : "false"
+
+        // All-frames script bridging native WebKit PiP gating, play/pause/seek, and time reporting
         let bridgeJS = """
         (function() {
           if (window.__reyPiPInstalled) return;
           window.__reyPiPInstalled = true;
+          window.__reyPiPAllowed = \(initialAllowed);
+          var lastTimePost = 0;
 
-          function postState(type, value) {
+          function postState(type, value, extra) {
             try {
               if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.reyPiPBridge) {
-                window.webkit.messageHandlers.reyPiPBridge.postMessage({ type: type, value: value });
+                var payload = { type: type, value: value };
+                if (extra) {
+                  for (var k in extra) { payload[k] = extra[k]; }
+                }
+                window.webkit.messageHandlers.reyPiPBridge.postMessage(payload);
+              }
+            } catch (e) {}
+          }
+
+          function applyPiPFlag(v) {
+            if (!v) return;
+            try {
+              v.disablePictureInPicture = !window.__reyPiPAllowed;
+              if (!window.__reyPiPAllowed && typeof v.webkitSetPresentationMode === 'function' && v.webkitPresentationMode === 'picture-in-picture') {
+                v.webkitSetPresentationMode('inline');
               }
             } catch (e) {}
           }
@@ -54,12 +82,28 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
             v.__reyBound = true;
             v.setAttribute('playsinline', '');
             v.setAttribute('webkit-playsinline', '');
+            applyPiPFlag(v);
             v.addEventListener('webkitpresentationmodechanged', function() {
-              postState('pip', v.webkitPresentationMode === 'picture-in-picture');
+              var inPiP = v.webkitPresentationMode === 'picture-in-picture';
+              if (inPiP && !window.__reyPiPAllowed) {
+                try { v.webkitSetPresentationMode('inline'); } catch (e) {}
+                postState('pip', false);
+                return;
+              }
+              postState('pip', inPiP);
             });
             v.addEventListener('play', function() { postState('playing', true); });
             v.addEventListener('pause', function() { postState('playing', false); });
             v.addEventListener('ended', function() { postState('ended', true); });
+            v.addEventListener('timeupdate', function() {
+              var now = Date.now();
+              if (now - lastTimePost >= 900) {
+                lastTimePost = now;
+                var ct = isFinite(v.currentTime) ? v.currentTime : 0;
+                var dur = isFinite(v.duration) ? v.duration : 0;
+                postState('time', ct, { duration: dur });
+              }
+            });
           }
 
           function findVideo() {
@@ -78,9 +122,15 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
             var data = ev.data;
             if (!data || data.source !== 'rey-pip-cmd') return;
             var v = findVideo();
+            if (data.cmd === 'setPiPAllowed') {
+              window.__reyPiPAllowed = !!data.allowed;
+              applyPiPFlag(v);
+              return;
+            }
             if (!v) return;
             try {
               if (data.cmd === 'enterPiP') {
+                if (!window.__reyPiPAllowed) return;
                 if (typeof v.webkitSetPresentationMode === 'function' && v.webkitPresentationMode !== 'picture-in-picture') {
                   if (v.paused) { v.play().catch(function(){}); }
                   v.webkitSetPresentationMode('picture-in-picture');
@@ -90,6 +140,12 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
                   v.webkitSetPresentationMode('inline');
                 }
               } else if (data.cmd === 'togglePiP') {
+                if (!window.__reyPiPAllowed) {
+                  if (typeof v.webkitSetPresentationMode === 'function' && v.webkitPresentationMode === 'picture-in-picture') {
+                    v.webkitSetPresentationMode('inline');
+                  }
+                  return;
+                }
                 if (typeof v.webkitSetPresentationMode === 'function') {
                   if (v.webkitPresentationMode === 'picture-in-picture') {
                     v.webkitSetPresentationMode('inline');
@@ -102,6 +158,8 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
                 v.play().catch(function(){});
               } else if (data.cmd === 'pause') {
                 v.pause();
+              } else if (data.cmd === 'seek' && typeof data.seconds === 'number') {
+                v.currentTime = Math.max(0, data.seconds);
               }
             } catch (err) {}
           });
@@ -121,12 +179,19 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
         return wv
     }
 
-    public func load(videoID: String, startSeconds: Int = 0, autoPlay: Bool = true) {
+    public func load(videoID: String, startSeconds: Int = 0, autoPlay: Bool = true, pipEnabled: Bool) {
         let safeID = videoID.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
         guard !safeID.isEmpty else { return }
 
+        // If PiP WebViewConfiguration changed and we're loading a fresh video, rebuild WebView cleanly
+        if let existing = webView, existing.configuration.allowsPictureInPictureMediaPlayback != pipEnabled {
+            teardown()
+        }
+        self.isPiPEnabled = pipEnabled
+
         let wv = ensureWebView()
         if loadedVideoID == safeID {
+            dispatchPiPAllowedFlag(pipEnabled)
             if autoPlay { play() }
             return
         }
@@ -137,6 +202,9 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
         let originString = "https://\(bundleID)"
         let encodedOrigin = originString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? originString
         let embedSrc = "https://www.youtube.com/embed/\(safeID)?playsinline=1&enablejsapi=1&rel=0&modestbranding=1&start=\(max(0, startSeconds))&autoplay=\(autoplayFlag)&origin=\(encodedOrigin)&widget_referrer=\(encodedOrigin)"
+        let allowAttr = pipEnabled
+            ? "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            : "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; web-share"
 
         let html = """
         <!DOCTYPE html>
@@ -170,7 +238,7 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
             title="YouTube video player"
             frameborder="0"
             referrerpolicy="strict-origin-when-cross-origin"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allow="\(allowAttr)"
             allowfullscreen>
           </iframe>
         </body>
@@ -182,6 +250,7 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
     }
 
     public func enterPictureInPicture() {
+        guard isPiPEnabled else { return }
         dispatchCommand("enterPiP")
     }
 
@@ -190,6 +259,10 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
     }
 
     public func togglePictureInPicture() {
+        guard isPiPEnabled else {
+            exitPictureInPicture()
+            return
+        }
         dispatchCommand("togglePiP")
     }
 
@@ -203,6 +276,22 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
         postYouTubeIFrameCommand("pauseVideo")
     }
 
+    public func seek(to seconds: TimeInterval) {
+        guard let wv = webView else { return }
+        let clamped = max(0, seconds)
+        let js = """
+        (function() {
+          var f = document.getElementById('yt-embed');
+          if (f && f.contentWindow) {
+            f.contentWindow.postMessage({ source: 'rey-pip-cmd', cmd: 'seek', seconds: \(clamped) }, '*');
+            f.contentWindow.postMessage(JSON.stringify({event:'command',func:'seekTo',args:[\(clamped), true]}), '*');
+          }
+          window.postMessage({ source: 'rey-pip-cmd', cmd: 'seek', seconds: \(clamped) }, '*');
+        })();
+        """
+        wv.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     public func teardown() {
         loadedVideoID = nil
         if let wv = webView {
@@ -211,6 +300,21 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
             wv.removeFromSuperview()
         }
         webView = nil
+    }
+
+    private func dispatchPiPAllowedFlag(_ allowed: Bool) {
+        guard let wv = webView else { return }
+        let flag = allowed ? "true" : "false"
+        let js = """
+        (function() {
+          var f = document.getElementById('yt-embed');
+          if (f && f.contentWindow) {
+            f.contentWindow.postMessage({ source: 'rey-pip-cmd', cmd: 'setPiPAllowed', allowed: \(flag) }, '*');
+          }
+          window.postMessage({ source: 'rey-pip-cmd', cmd: 'setPiPAllowed', allowed: \(flag) }, '*');
+        })();
+        """
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private func dispatchCommand(_ cmd: String) {
@@ -247,12 +351,17 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
         guard let body = message.body as? [String: Any],
               let type = body["type"] as? String else { return }
         let boolVal = body["value"] as? Bool ?? false
+        let numVal = (body["value"] as? NSNumber)?.doubleValue ?? 0
+        let durVal = (body["duration"] as? NSNumber)?.doubleValue ?? 0
+
         Task { @MainActor [weak self] in
             switch type {
             case "pip":
                 self?.onPiPStateChanged?(boolVal)
             case "playing":
                 self?.onPlaybackStateChanged?(boolVal)
+            case "time":
+                self?.onTimeUpdated?(numVal, durVal)
             case "ended":
                 self?.onVideoEnded?()
             default:
@@ -262,23 +371,26 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
     }
 }
 
-/// SwiftUI view that re-parents the persistent YouTube WKWebView cleanly so PiP survives navigation.
+/// SwiftUI view that re-parents the persistent YouTube WKWebView cleanly so PiP & background audio survive navigation.
 public struct YouTubeCompliancePlayerView: UIViewRepresentable {
     public let host: PersistentYouTubeWebViewHost
     public let videoID: String
     public let startSeconds: Int
     public let isPlaying: Bool
+    public let pipEnabled: Bool
 
     public init(
         host: PersistentYouTubeWebViewHost,
         videoID: String,
         startSeconds: Int = 0,
-        isPlaying: Bool = true
+        isPlaying: Bool = true,
+        pipEnabled: Bool = true
     ) {
         self.host = host
         self.videoID = videoID
         self.startSeconds = startSeconds
         self.isPlaying = isPlaying
+        self.pipEnabled = pipEnabled
     }
 
     public func makeUIView(context: Context) -> UIView {
@@ -291,7 +403,9 @@ public struct YouTubeCompliancePlayerView: UIViewRepresentable {
     public func updateUIView(_ uiView: UIView, context: Context) {
         attachWebView(to: uiView)
         if host.loadedVideoID != videoID {
-            host.load(videoID: videoID, startSeconds: startSeconds, autoPlay: isPlaying)
+            host.load(videoID: videoID, startSeconds: startSeconds, autoPlay: isPlaying, pipEnabled: pipEnabled)
+        } else if host.isPiPEnabled != pipEnabled {
+            host.setPiPEnabled(pipEnabled)
         }
     }
 
@@ -311,8 +425,8 @@ public struct YouTubeCompliancePlayerView: UIViewRepresentable {
     }
 }
 
-/// Minimal invisible host placed in RootContainerView when VideoPlayerSheetView is dismissed
-/// so an active native AVPlayerLayer or YouTube WKWebView stays in the window hierarchy for iOS PiP!
+/// Minimal invisible host placed in RootContainerView when VideoPlayerSheetView is minimized
+/// so an active native AVPlayerLayer or YouTube WKWebView stays alive for both PiP and background audio.
 public struct PersistentVideoPiPAnchorView: UIViewRepresentable {
     public let engine: VideoPlayerEngine
 

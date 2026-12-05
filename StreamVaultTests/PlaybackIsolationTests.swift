@@ -285,6 +285,87 @@ final class PlaybackIsolationTests: XCTestCase {
         XCTAssertFalse(settings2.videoAutoPlayNext)
     }
 
+    func testPiPOnOffPreferencePersistsAndNeverDisablesBackgroundAudio() {
+        let settings1 = GlobalSettingsStore(defaults: defaults)
+        let network = NetworkMonitor()
+        let engine = VideoPlayerEngine(settings: settings1, networkMonitor: network)
+
+        XCTAssertTrue(settings1.videoPiPEnabled)
+        XCTAssertTrue(settings1.videoBackgroundAudioEnabled)
+
+        engine.setPiPEnabled(false)
+        XCTAssertFalse(settings1.videoPiPEnabled)
+        XCTAssertFalse(engine.canShowPiPButton, "Lower PiP button must be unavailable when PiP is OFF")
+        XCTAssertFalse(engine.youTubeHost.isPiPEnabled)
+        XCTAssertTrue(settings1.videoBackgroundAudioEnabled, "Disabling PiP must never disable background audio")
+
+        let settings2 = GlobalSettingsStore(defaults: defaults)
+        XCTAssertFalse(settings2.videoPiPEnabled, "PiP OFF preference must persist across app launches")
+        XCTAssertTrue(settings2.videoBackgroundAudioEnabled)
+    }
+
+    func testBackgroundAudioContinuesWhenPiPIsOffAndRestoresForegroundWithoutRestart() {
+        let settings = GlobalSettingsStore(defaults: defaults)
+        let network = NetworkMonitor()
+        let engine = VideoPlayerEngine(settings: settings, networkMonitor: network)
+
+        let hlsVideo = MediaCatalogRepository.openMediaVideos[0]
+        engine.setPiPEnabled(false)
+        engine.setBackgroundAudioEnabled(true)
+        engine.load(video: hlsVideo, startPosition: 120, autoPlay: true)
+
+        engine.handleEnterBackground()
+        XCTAssertTrue(engine.isVideoSurfaceDetachedForBackground, "When PiP is OFF and background audio is ON, surface detaches for background audio without floating PiP")
+        XCTAssertEqual(engine.currentVideo?.id, hlsVideo.id)
+        XCTAssertEqual(engine.currentTime, 120)
+
+        engine.handleEnterForeground()
+        XCTAssertFalse(engine.isVideoSurfaceDetachedForBackground)
+        XCTAssertEqual(engine.currentVideo?.id, hlsVideo.id)
+        XCTAssertEqual(engine.currentTime, 120)
+    }
+
+    func testYouTubePiPOffPreventsAutoPiPWhileKeepingPlaybackAndBackgroundAudioActive() {
+        let settings = GlobalSettingsStore(defaults: defaults)
+        let network = NetworkMonitor()
+        let engine = VideoPlayerEngine(settings: settings, networkMonitor: network)
+
+        let ytVideo = VideoItem(
+            id: "yt_bg_audio_test",
+            title: "Independent Audio Test Video",
+            channelID: "UC_test",
+            channelName: "Test Creator",
+            thumbnailURL: URL(string: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")!,
+            durationSeconds: 300,
+            viewCountText: "500K views",
+            publishedAt: .now,
+            descriptionText: "",
+            category: .technology,
+            sourceKind: .youTubeOfficialEmbed,
+            youTubeVideoID: "dQw4w9WgXcQ"
+        )
+
+        engine.setPiPEnabled(false)
+        engine.setBackgroundAudioEnabled(true)
+        engine.load(video: ytVideo, startPosition: 55, autoPlay: true)
+
+        // Navigating away with PiP OFF must NOT trigger PiP
+        engine.handlePlayerScreenDismissed()
+        XCTAssertEqual(engine.youTubePiPStartSignal, 0)
+        XCTAssertTrue(engine.isPlaying)
+
+        // Backgrounding with PiP OFF & Background Audio ON keeps playback active without PiP
+        engine.handleEnterBackground()
+        XCTAssertFalse(engine.youTubeHost.isPiPEnabled)
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertEqual(engine.currentTime, 55)
+
+        // Turning PiP back ON allows PiP on player dismissal
+        engine.setPiPEnabled(true)
+        engine.handlePlayerScreenDismissed()
+        XCTAssertEqual(engine.youTubePiPStartSignal, 1)
+    }
+
     func testSaavanAPIDecodingMatchesShnwazdevSchema() throws {
         let json = """
         {
