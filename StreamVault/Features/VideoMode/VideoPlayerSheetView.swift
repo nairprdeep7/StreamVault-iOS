@@ -120,8 +120,8 @@ public struct VideoPlayerSheetView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
 
-                    // Controls Overlay
-                    if showControls && engine.errorMessage == nil {
+                    // Controls Overlay (native AVPlayer streams ONLY — YouTube WKWebView receives direct unobstructed touches)
+                    if engine.currentVideo?.sourceKind == .nativeAuthorisedHLS && showControls && engine.errorMessage == nil {
                         playerControlsOverlay(engine: engine, isLandscape: isLandscape)
                             .transition(.opacity.animation(.easeInOut(duration: 0.18)))
                     }
@@ -168,6 +168,8 @@ public struct VideoPlayerSheetView: View {
             }
         }
         .statusBarHidden(isLandscapeFullScreen)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showQualitySheet) {
             videoQualitySheet(engine: engine)
                 .presentationDetents([.medium, .large])
@@ -247,26 +249,8 @@ public struct VideoPlayerSheetView: View {
 
     private func playerControlsOverlay(engine: VideoPlayerEngine, isLandscape: Bool) -> some View {
         VStack {
-            // Top bar
+            // Top bar (zero top-left back/navigation arrow; cleanly aligned right-side controls for native HLS)
             HStack(spacing: 14) {
-                Button {
-                    if isLandscapeFullScreen {
-                        isLandscapeFullScreen = false
-                    } else {
-                        engine.handlePlayerScreenDismissed()
-                        env.playback.isVideoPlayerPresented = false
-                    }
-                } label: {
-                    Image(systemName: isLandscapeFullScreen ? "arrow.down.right.and.arrow.up.left" : "chevron.down")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(.black.opacity(0.45))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Minimize video player")
-
                 Spacer()
 
                 if engine.currentVideo?.sourceKind == .nativeAuthorisedHLS {

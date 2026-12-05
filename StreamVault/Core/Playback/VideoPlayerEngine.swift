@@ -174,7 +174,7 @@ public final class VideoPlayerEngine: NSObject {
             self.isPlaying = autoPlay
             self.isPictureInPicturePossible = isPictureInPictureSupported && settings.videoPiPEnabled
             if let ytID = video.youTubeVideoID {
-                youTubeHost.load(
+                youTubeHost.prepareLoad(
                     videoID: ytID,
                     startSeconds: Int(startPosition),
                     autoPlay: autoPlay,

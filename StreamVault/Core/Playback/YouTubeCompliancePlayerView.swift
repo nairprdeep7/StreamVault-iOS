@@ -4,15 +4,26 @@ import UIKit
 import WebKit
 
 /// Persistent WKWebView host for official YouTube embed playback supporting:
-/// - Independent Picture-in-Picture ON/OFF gating (`isPiPEnabled`, dynamically setting
-///   `video.disablePictureInPicture` without reloading or interrupting playback).
-/// - Independent background playback persistence (keeps the WKWebView alive in the window
-///   hierarchy when navigating away from the player screen or entering background).
-/// - Live playback time/duration sync back to `VideoPlayerEngine` for Lock Screen Now Playing.
+/// 1. Reliable NORMAL IN-APP INLINE PLAYBACK: defers `loadHTMLString` until the WKWebView is
+///    genuinely attached to a live `UIWindow` with real non-zero layout bounds so iOS WebKit
+///    never blocks autoplay or drops the inline video compositing surface.
+/// 2. Independent Picture-in-Picture ON/OFF gating (`isPiPEnabled`) without interfering with
+///    normal inline playback or background audio.
+/// 3. Independent background & minimized playback persistence by seamlessly re-parenting the
+///    exact same live WKWebView between `VideoPlayerSheetView` and `PersistentVideoPiPAnchorView`
+///    without reloading or restarting the video.
 @MainActor
-public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandler {
+public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    public struct PendingLoad: Equatable {
+        public let videoID: String
+        public let startSeconds: Int
+        public let autoPlay: Bool
+        public let pipEnabled: Bool
+    }
+
     public private(set) var webView: WKWebView?
     public private(set) var loadedVideoID: String?
+    public private(set) var pendingLoad: PendingLoad?
     public private(set) var isPiPEnabled: Bool = true
 
     public var onPiPStateChanged: ((Bool) -> Void)?
@@ -26,10 +37,73 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
 
     public func setPiPEnabled(_ enabled: Bool) {
         isPiPEnabled = enabled
+        if let pending = pendingLoad {
+            pendingLoad = PendingLoad(
+                videoID: pending.videoID,
+                startSeconds: pending.startSeconds,
+                autoPlay: pending.autoPlay,
+                pipEnabled: enabled
+            )
+        }
         if !enabled {
             exitPictureInPicture()
         }
         dispatchPiPAllowedFlag(enabled)
+    }
+
+    /// Queues a video load without loading HTML while detached (`window == nil`).
+    /// If the WKWebView is already attached to a visible UIWindow with valid bounds, commits immediately!
+    public func prepareLoad(videoID: String, startSeconds: Int = 0, autoPlay: Bool = true, pipEnabled: Bool) {
+        let safeID = videoID.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        guard !safeID.isEmpty else { return }
+
+        self.isPiPEnabled = pipEnabled
+        self.pendingLoad = PendingLoad(
+            videoID: safeID,
+            startSeconds: max(0, startSeconds),
+            autoPlay: autoPlay,
+            pipEnabled: pipEnabled
+        )
+
+        if let wv = webView, wv.window != nil, wv.bounds.width > 10, wv.bounds.height > 10 {
+            commitPendingLoadIfAttached()
+        }
+    }
+
+    /// Commits the pending HTML load ONLY once the WKWebView is mounted in a live UIWindow with real bounds.
+    /// This fixes iOS WebKit's detached-load autoplay & blank-surface bug completely.
+    public func commitPendingLoadIfAttached() {
+        guard let request = pendingLoad else { return }
+
+        // If PiP configuration changed for a new video, rebuild WKWebView cleanly inside its current superview
+        if let existing = webView,
+           existing.configuration.allowsPictureInPictureMediaPlayback != request.pipEnabled,
+           loadedVideoID != request.videoID {
+            let superview = existing.superview
+            teardownKeepingPending()
+            let fresh = ensureWebView()
+            if let superview {
+                attach(webView: fresh, to: superview)
+            }
+        }
+
+        let wv = ensureWebView()
+        guard wv.window != nil, wv.bounds.width > 10, wv.bounds.height > 10 else {
+            return
+        }
+
+        if loadedVideoID == request.videoID {
+            pendingLoad = nil
+            dispatchPiPAllowedFlag(request.pipEnabled)
+            if request.autoPlay {
+                play()
+            }
+            return
+        }
+
+        loadedVideoID = request.videoID
+        pendingLoad = nil
+        loadEmbedHTML(in: wv, request: request)
     }
 
     public func ensureWebView() -> WKWebView {
@@ -39,6 +113,7 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
 
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = isPiPEnabled
         config.mediaTypesRequiringUserActionForPlayback = []
 
@@ -47,12 +122,13 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
 
         let initialAllowed = isPiPEnabled ? "true" : "false"
 
-        // All-frames script bridging native WebKit PiP gating, play/pause/seek, and time reporting
+        // All-frames script ensuring smooth inline autoplay, real state sync, and strict PiP ON/OFF gating
         let bridgeJS = """
         (function() {
           if (window.__reyPiPInstalled) return;
           window.__reyPiPInstalled = true;
           window.__reyPiPAllowed = \(initialAllowed);
+          window.__reyWantAutoPlay = true;
           var lastTimePost = 0;
 
           function postState(type, value, extra) {
@@ -77,12 +153,36 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
             } catch (e) {}
           }
 
+          function tryInlineAutoPlay(v) {
+            if (!v || !window.__reyWantAutoPlay) return;
+            if (!v.paused) {
+              window.__reyWantAutoPlay = false;
+              return;
+            }
+            try {
+              v.playsInline = true;
+              v.setAttribute('playsinline', '');
+              v.setAttribute('webkit-playsinline', '');
+              var p = v.play();
+              if (p && typeof p.then === 'function') {
+                p.then(function() {
+                  window.__reyWantAutoPlay = false;
+                  postState('playing', true);
+                }).catch(function() {});
+              }
+            } catch (e) {}
+          }
+
           function bindVideo(v) {
             if (!v || v.__reyBound) return;
             v.__reyBound = true;
+            v.playsInline = true;
             v.setAttribute('playsinline', '');
             v.setAttribute('webkit-playsinline', '');
             applyPiPFlag(v);
+
+            v.addEventListener('loadedmetadata', function() { tryInlineAutoPlay(v); });
+            v.addEventListener('canplay', function() { tryInlineAutoPlay(v); });
             v.addEventListener('webkitpresentationmodechanged', function() {
               var inPiP = v.webkitPresentationMode === 'picture-in-picture';
               if (inPiP && !window.__reyPiPAllowed) {
@@ -92,7 +192,10 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
               }
               postState('pip', inPiP);
             });
-            v.addEventListener('play', function() { postState('playing', true); });
+            v.addEventListener('play', function() {
+              window.__reyWantAutoPlay = false;
+              postState('playing', true);
+            });
             v.addEventListener('pause', function() { postState('playing', false); });
             v.addEventListener('ended', function() { postState('ended', true); });
             v.addEventListener('timeupdate', function() {
@@ -104,6 +207,7 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
                 postState('time', ct, { duration: dur });
               }
             });
+            tryInlineAutoPlay(v);
           }
 
           function findVideo() {
@@ -155,8 +259,10 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
                   }
                 }
               } else if (data.cmd === 'play') {
+                window.__reyWantAutoPlay = true;
                 v.play().catch(function(){});
               } else if (data.cmd === 'pause') {
+                window.__reyWantAutoPlay = false;
                 v.pause();
               } else if (data.cmd === 'seek' && typeof data.seconds === 'number') {
                 v.currentTime = Math.max(0, data.seconds);
@@ -170,39 +276,39 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
         ucc.addUserScript(script)
         config.userContentController = ucc
 
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 180), configuration: config)
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 220), configuration: config)
+        wv.navigationDelegate = self
         wv.scrollView.isScrollEnabled = false
         wv.scrollView.bounces = false
-        wv.isOpaque = false
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.isOpaque = true
         wv.backgroundColor = .black
         self.webView = wv
         return wv
     }
 
-    public func load(videoID: String, startSeconds: Int = 0, autoPlay: Bool = true, pipEnabled: Bool) {
-        let safeID = videoID.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
-        guard !safeID.isEmpty else { return }
-
-        // If PiP WebViewConfiguration changed and we're loading a fresh video, rebuild WebView cleanly
-        if let existing = webView, existing.configuration.allowsPictureInPictureMediaPlayback != pipEnabled {
-            teardown()
+    public func attach(webView wv: WKWebView, to container: UIView) {
+        if wv.superview !== container {
+            wv.removeFromSuperview()
+            wv.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(wv)
+            NSLayoutConstraint.activate([
+                wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                wv.topAnchor.constraint(equalTo: container.topAnchor),
+                wv.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+            container.layoutIfNeeded()
         }
-        self.isPiPEnabled = pipEnabled
+    }
 
-        let wv = ensureWebView()
-        if loadedVideoID == safeID {
-            dispatchPiPAllowedFlag(pipEnabled)
-            if autoPlay { play() }
-            return
-        }
-        loadedVideoID = safeID
-
-        let autoplayFlag = autoPlay ? 1 : 0
+    private func loadEmbedHTML(in wv: WKWebView, request: PendingLoad) {
+        let autoplayFlag = request.autoPlay ? 1 : 0
         let bundleID = (Bundle.main.bundleIdentifier ?? "org.streamvault.ios").lowercased()
         let originString = "https://\(bundleID)"
         let encodedOrigin = originString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? originString
-        let embedSrc = "https://www.youtube.com/embed/\(safeID)?playsinline=1&enablejsapi=1&rel=0&modestbranding=1&start=\(max(0, startSeconds))&autoplay=\(autoplayFlag)&origin=\(encodedOrigin)&widget_referrer=\(encodedOrigin)"
-        let allowAttr = pipEnabled
+        let embedSrc = "https://www.youtube.com/embed/\(request.videoID)?playsinline=1&enablejsapi=1&rel=0&modestbranding=1&start=\(request.startSeconds)&autoplay=\(autoplayFlag)&origin=\(encodedOrigin)&widget_referrer=\(encodedOrigin)"
+        let allowAttr = request.pipEnabled
             ? "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
             : "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; web-share"
 
@@ -241,6 +347,24 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
             allow="\(allowAttr)"
             allowfullscreen>
           </iframe>
+          <script>
+            (function() {
+              var wantPlay = \(request.autoPlay ? "true" : "false");
+              var f = document.getElementById('yt-embed');
+              function sendPlay() {
+                if (!wantPlay || !f || !f.contentWindow) return;
+                f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1}), '*');
+                f.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:[]}), '*');
+                f.contentWindow.postMessage({ source: 'rey-pip-cmd', cmd: 'play' }, '*');
+              }
+              if (f) {
+                f.addEventListener('load', function() {
+                  setTimeout(sendPlay, 250);
+                  setTimeout(sendPlay, 850);
+                });
+              }
+            })();
+          </script>
         </body>
         </html>
         """
@@ -293,8 +417,14 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
     }
 
     public func teardown() {
+        pendingLoad = nil
+        teardownKeepingPending()
+    }
+
+    private func teardownKeepingPending() {
         loadedVideoID = nil
         if let wv = webView {
+            wv.navigationDelegate = nil
             wv.stopLoading()
             wv.loadHTMLString("", baseURL: nil)
             wv.removeFromSuperview()
@@ -371,7 +501,32 @@ public final class PersistentYouTubeWebViewHost: NSObject, WKScriptMessageHandle
     }
 }
 
-/// SwiftUI view that re-parents the persistent YouTube WKWebView cleanly so PiP & background audio survive navigation.
+/// UIKit container that guarantees `commitPendingLoadIfAttached()` executes ONLY after
+/// the view is inside a live `UIWindow` with real non-zero geometry.
+public final class YouTubeSurfaceContainerView: UIView {
+    public weak var host: PersistentYouTubeWebViewHost?
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        attachAndCommitIfReady()
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        attachAndCommitIfReady()
+    }
+
+    public func attachAndCommitIfReady() {
+        guard let host else { return }
+        let wv = host.ensureWebView()
+        host.attach(webView: wv, to: self)
+        if window != nil && bounds.width > 10 && bounds.height > 10 {
+            host.commitPendingLoadIfAttached()
+        }
+    }
+}
+
+/// SwiftUI view that mounts the persistent YouTube WKWebView cleanly inside `VideoPlayerSheetView`.
 public struct YouTubeCompliancePlayerView: UIViewRepresentable {
     public let host: PersistentYouTubeWebViewHost
     public let videoID: String
@@ -393,40 +548,31 @@ public struct YouTubeCompliancePlayerView: UIViewRepresentable {
         self.pipEnabled = pipEnabled
     }
 
-    public func makeUIView(context: Context) -> UIView {
-        let container = UIView()
+    public func makeUIView(context: Context) -> YouTubeSurfaceContainerView {
+        let container = YouTubeSurfaceContainerView()
         container.backgroundColor = .black
-        attachWebView(to: container)
+        container.host = host
+        if host.loadedVideoID != videoID && host.pendingLoad?.videoID != videoID {
+            host.prepareLoad(videoID: videoID, startSeconds: startSeconds, autoPlay: isPlaying, pipEnabled: pipEnabled)
+        }
+        container.attachAndCommitIfReady()
         return container
     }
 
-    public func updateUIView(_ uiView: UIView, context: Context) {
-        attachWebView(to: uiView)
-        if host.loadedVideoID != videoID {
-            host.load(videoID: videoID, startSeconds: startSeconds, autoPlay: isPlaying, pipEnabled: pipEnabled)
+    public func updateUIView(_ uiView: YouTubeSurfaceContainerView, context: Context) {
+        uiView.host = host
+        if host.loadedVideoID != videoID && host.pendingLoad?.videoID != videoID {
+            host.prepareLoad(videoID: videoID, startSeconds: startSeconds, autoPlay: isPlaying, pipEnabled: pipEnabled)
         } else if host.isPiPEnabled != pipEnabled {
             host.setPiPEnabled(pipEnabled)
         }
-    }
-
-    private func attachWebView(to container: UIView) {
-        let wv = host.ensureWebView()
-        if wv.superview !== container {
-            wv.removeFromSuperview()
-            wv.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(wv)
-            NSLayoutConstraint.activate([
-                wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                wv.topAnchor.constraint(equalTo: container.topAnchor),
-                wv.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-            ])
-        }
+        uiView.attachAndCommitIfReady()
     }
 }
 
-/// Minimal invisible host placed in RootContainerView when VideoPlayerSheetView is minimized
-/// so an active native AVPlayerLayer or YouTube WKWebView stays alive for both PiP and background audio.
+/// Invisible live host mounted in `RootContainerView` whenever `VideoPlayerSheetView` is minimized.
+/// Always reparents the active `WKWebView` or `AVPlayerLayer` (`wv.superview !== container`) into the
+/// live `UIWindow` so BOTH PiP (when ON) and independent background audio (when PiP is OFF) continue seamlessly!
 public struct PersistentVideoPiPAnchorView: UIViewRepresentable {
     public let engine: VideoPlayerEngine
 
@@ -449,15 +595,8 @@ public struct PersistentVideoPiPAnchorView: UIViewRepresentable {
     private func syncAttachment(in container: AnchorView) {
         guard let video = engine.currentVideo else { return }
         if video.sourceKind == .youTubeOfficialEmbed {
-            if let wv = engine.youTubeHost.webView, wv.superview == nil {
-                wv.translatesAutoresizingMaskIntoConstraints = false
-                container.addSubview(wv)
-                NSLayoutConstraint.activate([
-                    wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                    wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                    wv.topAnchor.constraint(equalTo: container.topAnchor),
-                    wv.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-                ])
+            if let wv = engine.youTubeHost.webView, wv.superview !== container {
+                engine.youTubeHost.attach(webView: wv, to: container)
             }
         } else {
             engine.attachPlayerLayer(container.playerLayer)

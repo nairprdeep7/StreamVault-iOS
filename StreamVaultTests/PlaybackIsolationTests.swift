@@ -366,6 +366,38 @@ final class PlaybackIsolationTests: XCTestCase {
         XCTAssertEqual(engine.youTubePiPStartSignal, 1)
     }
 
+    func testYouTubeHostDefersLoadUntilWindowAttachedAndCommitsInlineWithoutPiP() {
+        let host = PersistentYouTubeWebViewHost()
+        host.prepareLoad(videoID: "dQw4w9WgXcQ", startSeconds: 0, autoPlay: true, pipEnabled: false)
+
+        // Must NOT load HTML while detached from UIWindow (root cause of blank inline playback)
+        XCTAssertEqual(host.pendingLoad?.videoID, "dQw4w9WgXcQ")
+        XCTAssertNil(host.loadedVideoID)
+
+        // Attach to a real UIWindow with valid 16:9 viewport bounds
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let surface = YouTubeSurfaceContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+        surface.host = host
+        window.addSubview(surface)
+        window.makeKeyAndVisible()
+        surface.attachAndCommitIfReady()
+
+        // Must commit load inline immediately with PiP disabled
+        XCTAssertEqual(host.loadedVideoID, "dQw4w9WgXcQ")
+        XCTAssertNil(host.pendingLoad)
+        XCTAssertNotNil(host.webView?.window)
+        XCTAssertFalse(host.isPiPEnabled)
+
+        // Reparenting to minimized anchor preserves live WKWebView without reloading
+        let anchor = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        window.addSubview(anchor)
+        if let wv = host.webView {
+            host.attach(webView: wv, to: anchor)
+            XCTAssertTrue(wv.superview === anchor)
+            XCTAssertEqual(host.loadedVideoID, "dQw4w9WgXcQ")
+        }
+    }
+
     func testSaavanAPIDecodingMatchesShnwazdevSchema() throws {
         let json = """
         {

@@ -431,7 +431,7 @@ public struct SettingsView: View {
                 HStack {
                     Text("App Name")
                     Spacer()
-                    Text("REy. (v2.4.1)")
+                    Text("REy. (v2.4.2)")
                         .foregroundStyle(palette.textSecondary)
                 }
                 .listRowBackground(palette.card)
